@@ -1,0 +1,6 @@
+-dontwarn org.apache.commons.**
+-dontwarn com.github.luben.zstd.**
+-dontwarn org.brotli.**
+-dontwarn org.tukaani.xz.**
+-dontwarn org.objectweb.asm.**
+-keep class org.apache.commons.compress.compressors.bzip2.** { *; }

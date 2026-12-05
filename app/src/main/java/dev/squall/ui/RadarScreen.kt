@@ -1,0 +1,509 @@
+package dev.squall.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.squall.AppModel
+import dev.squall.data.Alert
+import dev.squall.data.ProductKind
+import dev.squall.data.Products
+import dev.squall.data.RadarFrame
+import dev.squall.gl.MapGLView
+import dev.squall.gl.MapListener
+import dev.squall.map.Cam
+import dev.squall.map.Earth
+import dev.squall.map.Merc
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+val Panel = Color(0xE60E1319)
+val PanelLine = Color(0x26FFFFFF)
+val Accent = Color(0xFF2DD4BF)
+val TextDim = Color(0xFF9AA4B2)
+
+enum class Sheet { NONE, PRODUCTS, SITES, LAYERS }
+
+@Composable
+fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
+    val base = vm.base
+    if (base == null) {
+        Box(Modifier.fillMaxSize().background(Color(0xFF0B0F14)), Alignment.Center) { CircularProgressIndicator(color = Accent) }
+        return
+    }
+    var sheet by remember { mutableStateOf(Sheet.NONE) }
+    var alertShown by remember { mutableStateOf<Alert?>(null) }
+    var inspect by remember { mutableStateOf<Offset?>(null) }
+    val hits = remember { SiteHits() }
+    val density = LocalDensity.current.density
+    val frame = vm.current
+
+    var mapView by remember { mutableStateOf<MapGLView?>(null) }
+
+    Box(Modifier.fillMaxSize().background(Color(0xFF0B0F14))) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                val saved = vm.savedCamera()
+                val s = vm.site
+                val init = when {
+                    saved != null -> Cam(Merc.x(saved.second), Merc.y(saved.first), saved.third, 1, 1, density)
+                    s != null -> Cam(s.wx, s.wy, 6.3, 1, 1, density)
+                    else -> Cam(Merc.x(-97.0), Merc.y(38.0), 3.6, 1, 1, density)
+                }
+                MapGLView(ctx, base, init).also { v ->
+                    v.listener = object : MapListener {
+                        override fun onCamera(cam: Cam) { vm.cam = cam }
+                        override fun onTap(x: Float, y: Float) {
+                            if (inspect != null) { inspect = null; return }
+                            hits.list.firstOrNull { it.first.contains(x, y) }?.let { vm.selectSite(it.second); return }
+                            val c = vm.cam ?: return
+                            if (vm.layers.warnings) vm.alertAt(Merc.lat(c.toWorldY(y)), Merc.lon(c.toWorldX(x)))?.let { alertShown = it }
+                        }
+                        override fun onInspect(x: Float, y: Float) { inspect = Offset(x, y - 56 * density) }
+                    }
+                    mapView = v
+                }
+            },
+            onRelease = { it.onPause() },
+        )
+
+        // Feed the renderer whenever its inputs change.
+        val mv = mapView
+        LaunchedEffect(mv, frame, vm.frames, vm.layers, vm.flashBuf, vm.alertShapes, vm.site) {
+            mv ?: return@LaunchedEffect
+            mv.renderer.frame = frame
+            mv.renderer.keepKeys = vm.frames.map { it.key }.toSet()
+            mv.renderer.layers = vm.layers
+            mv.renderer.flashes = vm.flashBuf
+            mv.renderer.alerts = vm.alertShapes
+            mv.renderer.ringCenter = vm.site?.let { it.lat to it.lon }
+            mv.requestRender()
+            mv.animateIfNeeded()
+        }
+        // Lightning ages with time even when nothing else changes.
+        LaunchedEffect(mv, vm.now) { mv?.requestRender(); mv?.animateIfNeeded() }
+        LaunchedEffect(Unit) { snapshotFlow { vm.cam }.collect { c -> if (c != null) vm.saveCamera(c) } }
+
+        val cam = vm.cam
+        if (cam != null) {
+            val sweepLine = frame?.takeIf { it.key.startsWith("live-") && vm.now - it.timeMs < 30_000 }?.let { f -> vm.liveAz?.let { Triple(f.lat to f.lon, it, f.maxRangeKm) } }
+            MapOverlay(base, cam, vm.site, vm.myLoc, vm.layers.cities, vm.layers.sites, inspect, hits, Modifier.fillMaxSize(), sweepLine)
+        }
+
+        Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
+            StatusBar(vm, frame, onSite = { sheet = Sheet.SITES }, onProduct = { sheet = Sheet.PRODUCTS })
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    LightningChip(vm)
+                    ThunderChip(vm)
+                    vm.error?.let { ErrorChip(it) { vm.refresh() } }
+                }
+            }
+            AnimatedVisibility(inspect != null && cam != null, enter = fadeIn(), exit = fadeOut()) {
+                val p = inspect
+                if (p != null && cam != null) InspectorCard(vm, frame, cam, p) { inspect = null }
+            }
+        }
+
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                RoundButton(Icons.Default.MyLocation, "My location") {
+                    onLocate()
+                    vm.myLoc?.let { (la, lo) -> mapView?.setCamera(la, lo, maxOf(vm.cam?.zoom ?: 7.0, 7.0), true) }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (vm.displayFrames.size > 1) { Timeline(vm); Spacer(Modifier.height(6.dp)) }
+            Legend(vm.product, frame)
+            Spacer(Modifier.height(6.dp))
+            Toolbar(vm, onSites = { sheet = Sheet.SITES }, onProducts = { sheet = Sheet.PRODUCTS }, onLayers = { sheet = Sheet.LAYERS }) {
+                vm.site?.let { mapView?.setCamera(it.lat, it.lon, 6.3, true) }
+            }
+        }
+
+        when (sheet) {
+            Sheet.PRODUCTS -> ProductSheet(vm) { sheet = Sheet.NONE }
+            Sheet.SITES -> SiteSheet(vm, onPick = { s ->
+                vm.selectSite(s); sheet = Sheet.NONE
+                mapView?.setCamera(s.lat, s.lon, maxOf(vm.cam?.zoom ?: 6.3, 6.0), true)
+            }) { sheet = Sheet.NONE }
+            Sheet.LAYERS -> LayerSheet(vm) { sheet = Sheet.NONE }
+            Sheet.NONE -> {}
+        }
+        alertShown?.let { AlertSheet(it) { alertShown = null } }
+    }
+}
+
+// ---------------------------------------------------------------- status
+
+private val zFmt = SimpleDateFormat("HH:mm'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+private val localFmt = SimpleDateFormat("h:mm a", Locale.US)
+
+fun ageText(ms: Long): String {
+    val m = ms / 60_000
+    return when {
+        ms < 60_000 -> "${(ms / 1000).coerceAtLeast(0)}s ago"
+        m < 60 -> "${m}m ago"
+        else -> "${m / 60}h ${m % 60}m ago"
+    }
+}
+
+@Composable
+private fun StatusBar(vm: AppModel, frame: RadarFrame?, onSite: () -> Unit, onProduct: () -> Unit) {
+    val site = vm.site
+    Column(
+        Modifier.fillMaxWidth().blockMap().clip(RoundedCornerShape(14.dp)).background(Panel)
+            .border(1.dp, PanelLine, RoundedCornerShape(14.dp))
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.clickable(onClick = onSite).padding(end = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(site?.icao ?: "—", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
+                    Icon(Icons.Default.ArrowDropDown, null, tint = TextDim, modifier = Modifier.size(18.dp))
+                }
+                Text(site?.label ?: "", color = TextDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 130.dp))
+            }
+            Box(Modifier.width(1.dp).height(30.dp).background(PanelLine))
+            Column(Modifier.weight(1f).clickable(onClick = onProduct).padding(start = 10.dp)) {
+                val tiltTxt = if (vm.product.tilted) frame?.let { " %.1f°".format(it.elevation) } ?: "" else ""
+                Text(vm.product.name + tiltTxt, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (frame != null) {
+                    val age = vm.now - frame.timeMs
+                    val col = when { age < 6 * 60_000 -> Color(0xFF3DDC84); age < 12 * 60_000 -> Color(0xFFFFC53D); else -> Color(0xFFFF5C5C) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (frame.key.startsWith("live-")) {
+                            Text("LIVE", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFFE0362C)).padding(horizontal = 4.dp, vertical = 1.dp))
+                        } else Box(Modifier.size(7.dp).clip(CircleShape).background(col))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "${localFmt.format(Date(frame.timeMs))} · ${zFmt.format(Date(frame.timeMs))} · ${ageText(age)}",
+                            color = TextDim, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1,
+                        )
+                    }
+                } else Text(if (vm.loading) "Loading…" else "No data", color = TextDim, fontSize = 11.sp)
+            }
+            if (frame != null && frame.vcp > 0) {
+                Text("VCP\n${frame.vcp}", color = TextDim, fontSize = 10.sp, lineHeight = 11.sp, fontFamily = FontFamily.Monospace)
+            }
+        }
+        if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Accent, trackColor = Color.Transparent)
+    }
+}
+
+/** Countdown to the next thunder front reaching your location. */
+@Composable
+private fun ThunderChip(vm: AppModel) {
+    val t = vm.thunder ?: return
+    val mi = t.distKm * 0.621371
+    val text = if (t.etaMs > 0) "Thunder reaching you in ${(t.etaMs + 999) / 1000}s · strike %.1f mi %s".format(mi, compass(t.bearing))
+    else "Thunder reaching you now · strike %.1f mi %s".format(mi, compass(t.bearing))
+    Row(
+        Modifier.padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xE6142436))
+            .border(1.dp, Color(0xFF8FC6FF), RoundedCornerShape(10.dp)).padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.GraphicEq, null, tint = Color(0xFFB8DCFF), modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(text, color = Color.White, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+    }
+}
+
+@Composable
+private fun LightningChip(vm: AppModel) {
+    if (!vm.layers.lightning) return
+    val n = vm.nearest
+    val stale = vm.lightningAt > 0 && vm.now - vm.lightningAt > 90_000
+    val text = when {
+        vm.lightningError || stale -> "Lightning feed delayed — retrying"
+        vm.lightningAt == 0L -> "Loading lightning…"
+        n == null -> "No lightning within 50 mi · ${vm.flashes.size} flashes on map"
+        else -> {
+            val mi = n.distKm * 0.621371
+            "Nearest strike %.0f mi %s · %s · %d in 5 min".format(mi, compass(n.bearing), ageText(n.ageMs), n.count5min)
+        }
+    }
+    val hot = n != null && n.distKm * 0.621371 < 10 && n.ageMs < 10 * 60_000
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    Row(
+        Modifier.clip(RoundedCornerShape(10.dp)).clickable { vm.cam?.let { uri.openUri(blitzortungUrl(it)) } }
+            .background(if (hot) Color(0xE67A1A10) else Panel)
+            .border(1.dp, if (hot) Color(0xFFFF6A3D) else PanelLine, RoundedCornerShape(10.dp))
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.Bolt, null, tint = if (hot) Color(0xFFFFD54A) else Color(0xFFFFC53D), modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(text, color = Color.White, fontSize = 11.5.sp)
+        Spacer(Modifier.width(5.dp))
+        Icon(Icons.Default.OpenInNew, "Open Blitzortung map", tint = TextDim, modifier = Modifier.size(13.dp))
+    }
+}
+
+/** Blitzortung's own live map, opened in the browser at the current view. */
+fun blitzortungUrl(c: Cam) = "https://map.blitzortung.org/#%.2f/%.4f/%.4f".format(Locale.US, c.zoom, c.lat, c.lon)
+
+fun compass(b: Double): String = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")[(((b + 22.5) % 360) / 45).toInt()]
+
+@Composable
+private fun ErrorChip(msg: String, onRetry: () -> Unit) {
+    Row(
+        Modifier.padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xE6401818)).clickable(onClick = onRetry)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.Refresh, null, tint = Color.White, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(msg, color = Color.White, fontSize = 12.sp)
+    }
+}
+
+// ---------------------------------------------------------------- inspector
+
+@Composable
+private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset, onClose: () -> Unit) {
+    val lat = Merc.lat(cam.toWorldY(p.y)); val lon = Merc.lon(cam.toWorldX(p.x))
+    Column(
+        Modifier.padding(top = 6.dp).fillMaxWidth().blockMap().clip(RoundedCornerShape(14.dp)).background(Panel)
+            .border(1.dp, PanelLine, RoundedCornerShape(14.dp)).padding(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (frame != null) {
+                val gr = Earth.distanceKm(frame.lat, frame.lon, lat, lon)
+                val az = Earth.bearingDeg(frame.lat, frame.lon, lat, lon)
+                val slant = gr / kotlin.math.cos(Math.toRadians(frame.elevation.toDouble()))
+                val lvl = frame.levelAt(slant, az)
+                val value = when {
+                    lvl < 0 -> "Out of range"
+                    frame.folded[lvl] -> "Range folded"
+                    frame.values[lvl].isNaN() -> "No echo"
+                    else -> Products.format(frame.product, frame.values[lvl])
+                }
+                val swatch = if (lvl >= 0) frame.palette[lvl] else 0
+                Box(Modifier.size(22.dp).clip(RoundedCornerShape(5.dp)).background(Color(swatch)).border(1.dp, PanelLine, RoundedCornerShape(5.dp)))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(value, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    val beamFt = (Earth.beamHeightKm(slant, frame.elevation.toDouble()) * 3280.84 + frame.heightFt).toInt()
+                    val nm = gr / 1.852
+                    val sub = if (frame.product.tilted)
+                        "%.0f nm %s of %s (%03.0f°) · beam %,d ft MSL".format(nm, compass(az), vm.site?.icao ?: "", az, beamFt)
+                    else "%.0f nm %s of %s (%03.0f°)".format(nm, compass(az), vm.site?.icao ?: "", az)
+                    Text(sub, color = TextDim, fontSize = 11.5.sp)
+                }
+            } else Text("No radar data", color = Color.White, modifier = Modifier.weight(1f))
+            IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Close, "Close", tint = TextDim) }
+        }
+        Spacer(Modifier.height(4.dp))
+        val lf = vm.flashes.count { Earth.distanceKm(lat, lon, it.lat.toDouble(), it.lon.toDouble()) < 10 && vm.now - it.timeMs < 15 * 60_000 }
+        Text(
+            "%.4f, %.4f%s".format(lat, lon, if (vm.layers.lightning) " · $lf flashes within 10 km (15 min)" else ""),
+            color = TextDim, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+        )
+        vm.alertAt(lat, lon)?.let { a ->
+            Spacer(Modifier.height(4.dp))
+            Text(a.event, color = Color(a.argb), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- bottom
+
+@Composable
+private fun RoundButton(icon: ImageVector, desc: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(46.dp).clip(CircleShape).background(Panel).border(1.dp, PanelLine, CircleShape).clickable(onClick = onClick),
+        Alignment.Center,
+    ) { Icon(icon, desc, tint = Color.White, modifier = Modifier.size(22.dp)) }
+}
+
+@Composable
+private fun Timeline(vm: AppModel) {
+    val frames = vm.displayFrames
+    val idx = if (vm.frameIndex in frames.indices) vm.frameIndex else frames.lastIndex
+    Row(
+        Modifier.fillMaxWidth().blockMap().clip(RoundedCornerShape(12.dp)).background(Panel).border(1.dp, PanelLine, RoundedCornerShape(12.dp))
+            .padding(horizontal = 6.dp, vertical = 0.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = { vm.step(-1) }, Modifier.size(34.dp)) { Icon(Icons.Default.SkipPrevious, "Previous frame", tint = Color.White) }
+        IconButton(onClick = { vm.togglePlay() }, Modifier.size(38.dp)) {
+            Icon(if (vm.playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play loop", tint = Accent, modifier = Modifier.size(28.dp))
+        }
+        IconButton(onClick = { vm.step(1) }, Modifier.size(34.dp)) { Icon(Icons.Default.SkipNext, "Next frame", tint = Color.White) }
+        Spacer(Modifier.width(2.dp))
+        // Scrubber: one tick per frame. The touch area is much taller than the ticks and takes
+        // drags in any direction, so a slightly diagonal swipe still scrubs instead of panning.
+        var widthPx by remember { mutableFloatStateOf(1f) }
+        fun pick(x: Float) = vm.pickFrame(((x / widthPx) * frames.size).toInt())
+        Box(
+            Modifier.weight(1f).height(52.dp)
+                .pointerInput(frames.size) { detectTapGestures { pick(it.x - 4.dp.toPx()) } }
+                .pointerInput(frames.size) {
+                    detectDragGestures(onDragStart = { pick(it.x - 4.dp.toPx()) }) { ch, _ -> ch.consume(); pick(ch.position.x - 4.dp.toPx()) }
+                }
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+        Canvas(Modifier.fillMaxWidth().height(26.dp)) {
+            widthPx = size.width
+            val n = frames.size
+            val seg = size.width / n
+            for (i in 0 until n) {
+                val on = i == idx
+                val x0 = i * seg + 1.5f
+                drawRoundRect(
+                    color = if (on) Accent else if (i < idx) Color(0x80FFFFFF) else Color(0x33FFFFFF),
+                    topLeft = Offset(x0, if (on) 3f else size.height * 0.3f),
+                    size = androidx.compose.ui.geometry.Size(seg - 3f, if (on) size.height - 6f else size.height * 0.4f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f),
+                )
+            }
+        }
+        }
+        Spacer(Modifier.width(6.dp))
+        val f = frames.getOrNull(idx)
+        Text(
+            f?.let { if (it.key.startsWith("live-")) "LIVE" else localFmt.format(Date(it.timeMs)) } ?: "",
+            color = if (f?.key?.startsWith("live-") == true) Color(0xFFFF5C5C) else Color.White, fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace, modifier = Modifier.widthIn(min = 64.dp),
+        )
+    }
+}
+
+@Composable
+fun Legend(product: dev.squall.data.Product, frame: RadarFrame?) {
+    Column(
+        Modifier.fillMaxWidth().blockMap().clip(RoundedCornerShape(10.dp)).background(Panel).border(1.dp, PanelLine, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        if (product.kind == ProductKind.HC) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Products.hcClasses.entries.filter { it.key in 10..120 }.chunked(6).forEach { group ->
+                    Column(Modifier.weight(1f)) {
+                        group.forEach { (_, v) ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(9.dp).clip(RoundedCornerShape(2.dp)).background(Color(v.second)))
+                                Spacer(Modifier.width(4.dp))
+                                Text(v.first, color = TextDim, fontSize = 9.5.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+            return@Column
+        }
+        val lo = product.legendMin; val hi = product.legendMax
+        Canvas(Modifier.fillMaxWidth().height(9.dp).clip(RoundedCornerShape(3.dp))) {
+            val steps = 160
+            val sw = size.width / steps
+            for (i in 0 until steps) {
+                val v = lo + (hi - lo) * (i + 0.5f) / steps
+                val c = Products.color(product.kind, v)
+                drawRect(
+                    if ((c ushr 24) < 0x10) Color(0x22FFFFFF) else Color(c or (0xFF shl 24)),
+                    topLeft = Offset(i * sw, 0f), size = androidx.compose.ui.geometry.Size(sw + 1f, size.height),
+                )
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(16.dp)) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                for (t in product.legendTicks) {
+                    val frac = (t - lo) / (hi - lo)
+                    val label = if (product.kind == ProductKind.CC) "%.2f".format(t) else "%.0f".format(t)
+                    Text(
+                        label, color = TextDim, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.offset(x = maxWidth * frac - 8.dp),
+                    )
+                }
+                Text(product.unit, color = Color.White, fontSize = 9.5.sp, modifier = Modifier.align(Alignment.CenterEnd))
+            }
+        }
+    }
+}
+
+@Composable
+private fun Toolbar(vm: AppModel, onSites: () -> Unit, onProducts: () -> Unit, onLayers: () -> Unit, onRecenter: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().blockMap().clip(RoundedCornerShape(16.dp)).background(Panel).border(1.dp, PanelLine, RoundedCornerShape(16.dp))
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ToolItem(Icons.Default.CellTower, "Radars", onClick = onSites, onLong = onRecenter)
+        ToolItem(Icons.Default.Radar, vm.product.short, accent = true, onClick = onProducts)
+        // Tilt stepper.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val enabled = vm.product.tilted
+            IconButton(onClick = { vm.stepTilt(-1) }, enabled = enabled, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Default.KeyboardArrowDown, "Lower tilt", tint = if (enabled) Color.White else Color(0x44FFFFFF))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val f = vm.current
+                Text(
+                    if (!enabled) "—" else f?.let { "%.1f°".format(it.elevation) } ?: vm.tilt,
+                    color = Color.White, fontSize = 13.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold,
+                )
+                Text("Tilt ${Products.TILTS.indexOf(vm.tilt) + 1}", color = TextDim, fontSize = 9.sp)
+            }
+            IconButton(onClick = { vm.stepTilt(1) }, enabled = enabled, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Default.KeyboardArrowUp, "Higher tilt", tint = if (enabled) Color.White else Color(0x44FFFFFF))
+            }
+        }
+        ToolItem(if (vm.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (vm.playing) "Pause" else "Loop", onClick = { vm.togglePlay() })
+        ToolItem(Icons.Outlined.Layers, "Layers", onClick = onLayers)
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun ToolItem(icon: ImageVector, label: String, accent: Boolean = false, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
+    Column(
+        Modifier.clip(RoundedCornerShape(12.dp))
+            .then(
+                if (onLong != null) Modifier.pointerInput(Unit) { detectTapGestures(onTap = { onClick() }, onLongPress = { onLong() }) }
+                else Modifier.clickable(onClick = onClick)
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, label, tint = if (accent) Accent else Color.White, modifier = Modifier.size(22.dp))
+        Text(label, color = if (accent) Accent else TextDim, fontSize = 10.sp, fontWeight = if (accent) FontWeight.Bold else FontWeight.Normal)
+    }
+}
+
+/** Keeps touches on a panel from falling through to the map underneath. */
+fun Modifier.blockMap(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope { while (true) awaitPointerEvent() }
+}

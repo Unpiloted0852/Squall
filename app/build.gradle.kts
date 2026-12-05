@@ -1,0 +1,99 @@
+import java.util.Properties
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// Single source of truth for the version; release.sh bumps it.
+val appVersion: String = Properties().apply {
+    rootProject.file("version.properties").inputStream().use { load(it) }
+}.getProperty("VERSION_NAME")
+val appVersionCode: Int = appVersion.split(".").map { it.toInt() }.let { (a, b, c) -> a * 10000 + b * 100 + c }
+
+android {
+    namespace = "dev.squall"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "io.github.unpiloted0852.squall"
+        minSdk = 29
+        targetSdk = 36
+        versionCode = appVersionCode
+        versionName = appVersion
+        buildConfigField("String", "UPDATE_REPO", "\"Unpiloted0852/Squall\"")
+        buildConfigField("String", "DONATE_URL", "\"https://ko-fi.com/unpiloted0852\"")
+        buildConfigField("boolean", "UPDATES_ENABLED", "true")
+    }
+
+    // Release key lives outside the repo (see ~/.gradle/gradle.properties). Every release must be
+    // signed with the same key or Android refuses to install it as an update.
+    signingConfigs {
+        create("release") {
+            val storeFilePath = providers.gradleProperty("SQUALL_STORE_FILE").orNull
+            if (storeFilePath != null) {
+                storeFile = file(storeFilePath)
+                storePassword = providers.gradleProperty("SQUALL_STORE_PASSWORD").get()
+                keyAlias = providers.gradleProperty("SQUALL_KEY_ALIAS").get()
+                keyPassword = providers.gradleProperty("SQUALL_KEY_PASSWORD").get()
+            }
+        }
+    }
+
+    buildTypes {
+        // Debug builds install beside the real app and never self-update.
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            buildConfigField("boolean", "UPDATES_ENABLED", "false")
+        }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (providers.gradleProperty("SQUALL_STORE_FILE").isPresent) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    androidResources {
+        noCompress += listOf("bin")
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+kotlin {
+    compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation(platform("androidx.compose:compose-bom:2025.11.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.apache.commons:commons-compress:1.27.1")
+
+    testImplementation("junit:junit:4.13.2")
+}
+
+tasks.withType<Test>().configureEach {
+    System.getProperty("squall.live")?.let { systemProperty("squall.live", it) }
+}

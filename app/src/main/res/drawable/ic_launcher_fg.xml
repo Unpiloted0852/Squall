@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- range rings -->
+    <path android:strokeColor="#3328D7C4" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M54,30a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z" />
+    <path android:strokeColor="#5528D7C4" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M54,40a14,14 0,1 1,0 28a14,14 0,1 1,0 -28z" />
+    <!-- echo -->
+    <path android:fillColor="#2BC58A" android:pathData="M40,44c6,-8 22,-10 30,-2c6,6 4,16 -4,20c-8,4 -20,4 -26,-2c-4,-4 -4,-11 0,-16z" />
+    <path android:fillColor="#F5E50A" android:pathData="M50,47c5,-3 12,-2 14,3c2,5 -2,9 -7,10c-5,1 -10,-1 -10,-6c0,-3 1,-5 3,-7z" />
+    <path android:fillColor="#E8200C" android:pathData="M54,50c3,-1 6,1 6,4c0,3 -3,4 -6,4c-2,0 -4,-2 -3,-4c0,-2 1,-3 3,-4z" />
+    <!-- bolt -->
+    <path android:fillColor="#FFFFFF" android:pathData="M66,58l-7,11h5l-3,9l9,-13h-5l3,-7z" />
+</vector>

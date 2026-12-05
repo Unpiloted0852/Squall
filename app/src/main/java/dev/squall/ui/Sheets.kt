@@ -1,0 +1,330 @@
+package dev.squall.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.squall.AppModel
+import dev.squall.data.Alert
+import dev.squall.data.Product
+import dev.squall.data.ProductKind
+import dev.squall.data.Products
+import dev.squall.map.Earth
+import dev.squall.map.Site
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val SheetBg = Color(0xFF10151C)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BaseSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = SheetBg,
+        contentColor = Color.White,
+        scrimColor = Color(0x66000000),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), content = content)
+    }
+}
+
+@Composable
+private fun SectionTitle(t: String) =
+    Text(t.uppercase(), color = TextDim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp, modifier = Modifier.padding(top = 10.dp, bottom = 8.dp))
+
+// ---------------------------------------------------------------- products
+
+@Composable
+fun ProductSheet(vm: AppModel, onDismiss: () -> Unit) {
+    LaunchedEffect(vm.site, vm.product) { vm.probeTilts() }
+    BaseSheet(onDismiss) {
+        SectionTitle("Product")
+        Products.all.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                row.forEach { p -> ProductCard(p, p == vm.product, Modifier.weight(1f)) { vm.selectProduct(p) } }
+            }
+        }
+        if (vm.product.tilted) {
+            SectionTitle("Elevation")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Products.TILTS.forEachIndexed { i, t ->
+                    val info = vm.tiltInfo
+                    val probed = info.containsKey(t)
+                    val elev = info[t]
+                    val avail = !probed || elev != null
+                    val sel = t == vm.tilt
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) Accent.copy(alpha = 0.18f) else Color(0xFF18202A))
+                            .border(1.dp, if (sel) Accent else PanelLine, RoundedCornerShape(10.dp))
+                            .clickable(enabled = avail) { vm.selectTilt(t) }
+                            .padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(elev?.let { "%.1f°".format(it) } ?: if (probed) "—" else "…",
+                            color = if (avail) Color.White else Color(0x55FFFFFF), fontSize = 13.sp,
+                            fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+                        Text("Tilt ${i + 1}", color = TextDim, fontSize = 9.5.sp)
+                    }
+                }
+            }
+            Text(
+                "Only the lowest tilts carry velocity at many sites. A dash means NOAA has no recent data for that tilt.",
+                color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProductCard(p: Product, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Column(
+        modifier.clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Accent.copy(alpha = 0.16f) else Color(0xFF18202A))
+            .border(1.dp, if (selected) Accent else PanelLine, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick).padding(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(p.short, color = if (selected) Accent else Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+            Spacer(Modifier.width(6.dp))
+            Text(p.name, color = TextDim, fontSize = 11.sp, maxLines = 1)
+        }
+        Spacer(Modifier.height(6.dp))
+        Canvas(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))) {
+            if (p.kind == ProductKind.HC) {
+                val cs = Products.hcClasses.values.take(12)
+                val w = size.width / cs.size
+                cs.forEachIndexed { i, c -> drawRect(Color(c.second), Offset(i * w, 0f), Size(w + 1, size.height)) }
+            } else {
+                val n = 60; val w = size.width / n
+                for (i in 0 until n) {
+                    val v = p.legendMin + (p.legendMax - p.legendMin) * (i + 0.5f) / n
+                    val c = Products.color(p.kind, v)
+                    drawRect(if ((c ushr 24) < 0x10) Color(0x22FFFFFF) else Color(c or (0xFF shl 24)), Offset(i * w, 0f), Size(w + 1, size.height))
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- sites
+
+@Composable
+fun SiteSheet(vm: AppModel, onPick: (Site) -> Unit, onDismiss: () -> Unit) {
+    var q by remember { mutableStateOf("") }
+    val base = vm.base ?: return
+    val ref = vm.myLoc ?: vm.cam?.let { it.lat to it.lon }
+    val list = remember(q, ref) {
+        val f = q.trim().lowercase()
+        base.sites
+            .filter { f.isEmpty() || it.icao.lowercase().contains(f) || it.name.lowercase().contains(f) || it.state.lowercase() == f }
+            .map { s -> s to (ref?.let { Earth.distanceKm(it.first, it.second, s.lat, s.lon) } ?: 0.0) }
+            .sortedBy { it.second }
+    }
+    BaseSheet(onDismiss) {
+        OutlinedTextField(
+            value = q, onValueChange = { q = it }, singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, null, tint = TextDim) },
+            placeholder = { Text("Search radar, city or state", color = TextDim) },
+            modifier = Modifier.fillMaxWidth(),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Accent, unfocusedBorderColor = PanelLine, cursorColor = Accent,
+                focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+            ),
+        )
+        vm.myLoc?.let { (la, lo) ->
+            TextButton(onClick = { vm.nearestSite(la, lo)?.let(onPick) }) {
+                Icon(Icons.Default.MyLocation, null, tint = Accent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Nearest radar to me", color = Accent)
+            }
+        }
+        SectionTitle(if (vm.myLoc != null) "By distance from you" else "By distance from map centre")
+        LazyColumn(Modifier.heightIn(max = 460.dp)) {
+            items(list, key = { it.first.icao }) { (s, d) ->
+                val sel = s.icao == vm.site?.icao
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .background(if (sel) Accent.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable { onPick(s) }.padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(s.icao, color = if (sel) Accent else Color.White, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.width(60.dp))
+                    Text(s.label, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                    if (ref != null) Text("%.0f mi".format(d * 0.621371), color = TextDim, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- layers
+
+@Composable
+fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
+    val l = vm.layers
+    BaseSheet(onDismiss) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            SectionTitle("Overlays")
+            Toggle("Lightning (GOES GLM)", "NOAA GOES satellite lightning, about 25 s behind. Each strike's thunder front expands at the speed of sound in real time, out to about 10 miles", l.lightning) { vm.updateLayers(l.copy(lightning = it)) }
+            if (l.lightning) {
+                Row(Modifier.padding(start = 4.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Show last", color = TextDim, fontSize = 12.sp)
+                    listOf(5, 10, 15, 30).forEach { m -> Chip("$m min", l.lightningMinutes == m) { vm.updateLayers(l.copy(lightningMinutes = m)) } }
+                }
+            }
+            if (l.lightning) {
+                val uri = androidx.compose.ui.platform.LocalUriHandler.current
+                TextButton(onClick = { vm.cam?.let { uri.openUri(blitzortungUrl(it)) } }) {
+                    Text("Open Blitzortung's live map here", color = Accent)
+                }
+            }
+            Toggle("Warnings", "Tornado, severe thunderstorm, flash flood and marine warnings from the NWS", l.warnings) { vm.updateLayers(l.copy(warnings = it)) }
+            Toggle("Radar sites", null, l.sites) { vm.updateLayers(l.copy(sites = it)) }
+            Toggle("Range rings", "Every 50 km from the selected radar", l.rings) { vm.updateLayers(l.copy(rings = it)) }
+
+            SectionTitle("Map")
+            Toggle("Cities", null, l.cities) { vm.updateLayers(l.copy(cities = it)) }
+            Toggle("Counties", null, l.counties) { vm.updateLayers(l.copy(counties = it)) }
+            Toggle("Highways", null, l.roads) { vm.updateLayers(l.copy(roads = it)) }
+
+            SectionTitle("Radar")
+            Text("Live sweep", color = Color.White, fontSize = 15.sp)
+            Text(
+                "Streams the radar's raw scan as it happens, a few seconds behind the antenna, for REF, VEL, CC and ZDR. " +
+                    "Uses about 125 MB an hour; with it off, radar is about 30 s behind.",
+                color = TextDim, fontSize = 11.5.sp,
+            )
+            Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(2 to "Always", 1 to "Wi-Fi only", 0 to "Off").forEach { (m, n) -> Chip(n, vm.liveMode == m) { vm.chooseLiveMode(m) } }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("Opacity  ${(l.radarOpacity * 100).toInt()}%", color = Color.White, fontSize = 14.sp)
+            Slider(
+                value = l.radarOpacity, onValueChange = { vm.updateLayers(l.copy(radarOpacity = it)) }, valueRange = 0.3f..1f,
+                colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Loop frames", color = TextDim, fontSize = 12.sp, modifier = Modifier.width(84.dp))
+                listOf(6, 10, 15, 20).forEach { n -> Chip("$n", vm.loopCount == n) { vm.setLoopLength(n) } }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Loop speed", color = TextDim, fontSize = 12.sp, modifier = Modifier.width(84.dp))
+                listOf(1 to "Slow", 2 to "Normal", 3 to "Fast", 4 to "Max").forEach { (s, n) -> Chip(n, vm.loopSpeed == s) { vm.loopSpeed = s; vm.updateLayers(l) } }
+            }
+
+            SectionTitle("About")
+            AboutSection()
+
+            SectionTitle("Data")
+            Text(
+                "Radar: NOAA NEXRAD Level 3 (super-resolution) via the NOAA Open Data program on AWS, refreshed every 30 s.\n" +
+                    "Lightning: NOAA GOES-19/GOES-18 Geostationary Lightning Mapper, polled every 10 s. GLM sees in-cloud and " +
+                    "cloud-to-ground flashes from orbit; positions are good to a few km.\n" +
+                    "Warnings: National Weather Service (api.weather.gov), checked every 15 s.\n" +
+                    "Map: Natural Earth and US Census boundaries.\n\n" +
+                    "Not for navigation or life-safety decisions. Follow official NWS warnings.",
+                color = TextDim, fontSize = 11.5.sp, lineHeight = 16.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Toggle(title: String, sub: String?, value: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onChange(!value) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 15.sp)
+            if (sub != null) Text(sub, color = TextDim, fontSize = 11.5.sp)
+        }
+        Switch(value, onChange, colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Accent))
+    }
+}
+
+@Composable
+private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        label, color = if (selected) Color(0xFF0B0F14) else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(if (selected) Accent else Color(0xFF1C2530))
+            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+    )
+}
+
+// ---------------------------------------------------------------- alerts
+
+@Composable
+fun AlertSheet(a: Alert, onDismiss: () -> Unit) {
+    val fmt = remember { SimpleDateFormat("EEE h:mm a", Locale.US) }
+    BaseSheet(onDismiss) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(Color(a.argb)))
+            Spacer(Modifier.width(8.dp))
+            Text(a.event, color = Color(a.argb), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
+        if (a.expiresMs > 0) Text("Until ${fmt.format(Date(a.expiresMs))}", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+        if (a.tags.isNotEmpty()) {
+            Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                a.tags.take(3).forEach {
+                    Text(it, color = Color.White, fontSize = 11.5.sp, modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFF222C38)).padding(horizontal = 8.dp, vertical = 4.dp))
+                }
+            }
+        }
+        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+            Text(a.headline, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text(a.description.replace(Regex("(?<!\n)\n(?!\n)"), " "), color = Color(0xFFD0D6DE), fontSize = 13.sp, lineHeight = 18.sp)
+            if (a.instruction.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Text(a.instruction.replace(Regex("(?<!\n)\n(?!\n)"), " "), color = Color(0xFFFFD9A0), fontSize = 13.sp, lineHeight = 18.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AboutSection() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    var auto by remember { mutableStateOf(dev.squall.Updater.autoCheckEnabled(ctx)) }
+    Text("Squall v${dev.squall.BuildConfig.VERSION_NAME}", color = Color.White, fontSize = 15.sp)
+    if (dev.squall.BuildConfig.UPDATES_ENABLED) {
+        Toggle("Check for updates automatically", null, auto) { auto = it; dev.squall.Updater.setAutoCheck(ctx, it) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { (ctx as? android.app.Activity)?.let { dev.squall.Updater.checkNow(it) } }) {
+                Text("Check for updates", color = Color.White)
+            }
+            Button(onClick = { uri.openUri(dev.squall.BuildConfig.DONATE_URL) }, colors = ButtonDefaults.buttonColors(containerColor = Accent)) {
+                Text("☕ Donate", color = Color(0xFF0B0F14))
+            }
+        }
+    } else {
+        Button(onClick = { uri.openUri(dev.squall.BuildConfig.DONATE_URL) }, colors = ButtonDefaults.buttonColors(containerColor = Accent)) {
+            Text("☕ Donate", color = Color(0xFF0B0F14))
+        }
+    }
+}

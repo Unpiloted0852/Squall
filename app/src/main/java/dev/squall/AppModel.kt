@@ -1,0 +1,506 @@
+package dev.squall
+
+import android.app.Application
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.squall.data.Alert
+import dev.squall.data.AlertFeed
+import dev.squall.data.Flash
+import dev.squall.data.FrameRef
+import dev.squall.data.LightningFeed
+import dev.squall.data.LiveRadarFeed
+import dev.squall.data.LiveSweep
+import dev.squall.data.Level2
+import dev.squall.data.Product
+import dev.squall.data.Products
+import dev.squall.data.RadarFeed
+import dev.squall.data.RadarFrame
+import dev.squall.gl.AlertShape
+import dev.squall.gl.FlashBuf
+import dev.squall.gl.Layers
+import dev.squall.map.BaseMap
+import dev.squall.map.Cam
+import dev.squall.map.Earth
+import dev.squall.map.Merc
+import dev.squall.map.Site
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+
+class NearestFlash(val distKm: Double, val bearing: Double, val ageMs: Long, val count5min: Int)
+
+/** A thunder front heading your way: strike distance/bearing and time until the sound arrives. */
+class Thunder(val distKm: Double, val bearing: Double, val etaMs: Long) {
+    companion object {
+        /** Speed of sound near the ground (about 20 °C). */
+        const val SOUND_KM_PER_S = 0.343
+        /** Thunder is rarely heard beyond about 10 miles. */
+        const val AUDIBLE_KM = 16.0
+    }
+}
+
+class AppModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences("squall", Context.MODE_PRIVATE)
+
+    var base by mutableStateOf<BaseMap?>(null); private set
+    var site by mutableStateOf<Site?>(null); private set
+    var product by mutableStateOf(Products.byShort(prefs.getString("product", null)) ?: Products.REF); private set
+    var tilt by mutableStateOf(prefs.getString("tilt", "N0") ?: "N0"); private set
+    var frames by mutableStateOf<List<RadarFrame>>(emptyList()); private set
+    var frameIndex by mutableStateOf(-1)
+    var playing by mutableStateOf(false); private set
+    var loading by mutableStateOf(false); private set
+    var error by mutableStateOf<String?>(null); private set
+    var layers by mutableStateOf(loadLayers())
+    var loopCount by mutableStateOf(prefs.getInt("loopCount", 10)); private set
+    var loopSpeed by mutableStateOf(prefs.getInt("loopSpeed", 2)) // 1..4
+    var cam by mutableStateOf<Cam?>(null)
+    var myLoc by mutableStateOf<Pair<Double, Double>?>(null)
+    var flashes by mutableStateOf<List<Flash>>(emptyList()); private set
+    var flashBuf by mutableStateOf<FlashBuf?>(null); private set
+    var lightningAt by mutableStateOf(0L); private set
+    var lightningError by mutableStateOf(false); private set
+    var nearest by mutableStateOf<NearestFlash?>(null); private set
+    var alerts by mutableStateOf<List<Alert>>(emptyList()); private set
+    var alertShapes by mutableStateOf<List<AlertShape>>(emptyList()); private set
+    var tiltInfo by mutableStateOf<Map<String, Float?>>(emptyMap()); private set
+    var now by mutableStateOf(System.currentTimeMillis()); private set
+
+    private val flashBase = System.currentTimeMillis() - 3_600_000L
+    private val lightning = LightningFeed()
+    private var radarJob: Job? = null
+    private var loopJob: Job? = null
+    private var pollJobs = listOf<Job>()
+
+    val current: RadarFrame?
+        get() {
+            val f = displayFrames
+            if (f.isEmpty()) return null
+            return if (frameIndex in f.indices) f[frameIndex] else f.last()
+        }
+
+    init {
+        viewModelScope.launch {
+            val b = withContext(Dispatchers.IO) { BaseMap.load(app) }
+            base = b
+            val saved = prefs.getString("site", null)
+            site = b.sites.firstOrNull { it.icao == saved } ?: b.sites.first { it.icao == "KTLX" }
+            reloadRadar()
+        }
+    }
+
+    fun savedCamera(): Triple<Double, Double, Double>? {
+        if (!prefs.contains("camLat")) return null
+        return Triple(prefs.getFloat("camLat", 0f).toDouble(), prefs.getFloat("camLon", 0f).toDouble(), prefs.getFloat("camZoom", 6f).toDouble())
+    }
+
+    fun saveCamera(c: Cam) {
+        prefs.edit().putFloat("camLat", c.lat.toFloat()).putFloat("camLon", c.lon.toFloat()).putFloat("camZoom", c.zoom.toFloat()).apply()
+    }
+
+    // ---- Selection ----
+
+    fun selectSite(s: Site) {
+        if (s.icao == site?.icao) return
+        site = s
+        prefs.edit().putString("site", s.icao).apply()
+        tiltInfo = emptyMap()
+        reloadRadar()
+    }
+
+    fun selectProduct(p: Product) {
+        if (p == product) return
+        product = p
+        prefs.edit().putString("product", p.short).apply()
+        reloadRadar()
+    }
+
+    fun selectTilt(t: String) {
+        if (t == tilt) return
+        tilt = t
+        prefs.edit().putString("tilt", t).apply()
+        reloadRadar()
+    }
+
+    fun stepTilt(dir: Int) {
+        if (!product.tilted) return
+        val i = Products.TILTS.indexOf(tilt) + dir
+        if (i in Products.TILTS.indices) selectTilt(Products.TILTS[i])
+    }
+
+    fun setLoopLength(n: Int) {
+        loopCount = n
+        prefs.edit().putInt("loopCount", n).apply()
+        reloadRadar()
+    }
+
+    fun updateLayers(l: Layers) {
+        val windowChanged = l.lightningMinutes != layers.lightningMinutes
+        layers = l
+        prefs.edit()
+            .putBoolean("counties", l.counties).putBoolean("roads", l.roads).putBoolean("cities", l.cities)
+            .putBoolean("sites", l.sites).putBoolean("lightning", l.lightning).putBoolean("warnings", l.warnings)
+            .putBoolean("rings", l.rings).putFloat("opacity", l.radarOpacity).putInt("lwin", l.lightningMinutes)
+            .putInt("loopSpeed", loopSpeed).apply()
+        if (windowChanged) { lightning.reset(); lightningAt = 0L; restartPolling() }
+    }
+
+    private fun loadLayers() = Layers(
+        counties = prefs.getBoolean("counties", true), roads = prefs.getBoolean("roads", true),
+        cities = prefs.getBoolean("cities", true), sites = prefs.getBoolean("sites", true),
+        lightning = prefs.getBoolean("lightning", true), warnings = prefs.getBoolean("warnings", true),
+        rings = prefs.getBoolean("rings", false), radarOpacity = prefs.getFloat("opacity", 1f),
+        lightningMinutes = prefs.getInt("lwin", 15),
+    )
+
+    // ---- Radar ----
+
+    fun refresh() = reloadRadar()
+
+    private var selKey = ""
+
+    /**
+     * Loads the loop history from Level 3, then keeps it current: Level 3 is re-listed every
+     * few seconds, and for REF/VEL/CC/ZDR a Level 2 live sweep paints new radials within
+     * seconds of the antenna passing. With [resume], existing frames are kept and only
+     * what changed while paused is fetched.
+     */
+    private fun reloadRadar(resume: Boolean = false) {
+        val s = site ?: return
+        val p = product
+        val code = p.code(tilt)
+        val key = "${s.icao}/$code/$loopCount"
+        radarJob?.cancel(); liveJob?.cancel()
+        val reuse = resume && key == selKey && frames.isNotEmpty()
+        selKey = key
+        if (!reuse) {
+            stopLoop()
+            frames = emptyList(); frameIndex = -1
+            live = null; sweep = null; liveAz = null
+        }
+        radarJob = viewModelScope.launch {
+            try {
+                if (!reuse) {
+                    loading = true; error = null
+                    val refs = RadarFeed.latest(s.id3, code, loopCount)
+                    if (refs.isEmpty()) { error = if (tilt == "N0" || !p.tilted) "No data from ${s.icao} today — radar may be down" else "No ${p.short} data at this tilt"; loading = false; return@launch }
+                    // Newest first so the map fills in immediately, then the loop history.
+                    val newest = RadarFeed.load(refs.last(), p)
+                    frames = listOf(newest)
+                    noteTilt(newest)
+                    startLive(s, p)
+                    val gate = Semaphore(3)
+                    val older = refs.dropLast(1).map { r ->
+                        async { gate.withPermit { runCatching { RadarFeed.load(r, p) }.getOrNull() } }
+                    }.awaitAll().filterNotNull()
+                    frames = (older + newest).sortedBy { it.timeMs }
+                    loading = false
+                } else startLive(s, p)
+                var last: FrameRef? = frames.lastOrNull()?.let { FrameRef(it.key, it.timeMs) }
+                while (isActive) {
+                    val fresh = runCatching { RadarFeed.since(s.id3, code, last) }.getOrDefault(emptyList())
+                    for (r in fresh) {
+                        val f = runCatching { RadarFeed.load(r, p) }.getOrNull() ?: continue
+                        val wasLatest = frameIndex !in displayFrames.indices || frameIndex == displayFrames.lastIndex
+                        frames = (frames + f).sortedBy { it.timeMs }.takeLast(loopCount)
+                        if (!playing && wasLatest) frameIndex = -1
+                        last = r
+                        noteTilt(f)
+                        sweep?.let { sw -> sw.seed(f); publishLive(sw) }
+                        error = null
+                    }
+                    // Level 3 lands ~25 s after each sweep ends; check often. The live sweep
+                    // already shows the newest data, so Level 3 only feeds the loop then.
+                    delay(if (liveJob?.isActive == true) 15_000 else 6_000)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't load radar (${e.message?.take(60)})"
+                loading = false
+            }
+        }
+    }
+
+    // ---- Live sweep (Level 2) ----
+
+    var live by mutableStateOf<RadarFrame?>(null); private set
+    var liveAz by mutableStateOf<Float?>(null); private set
+    var liveMode by mutableStateOf(prefs.getInt("liveMode", 2)); private set // 0 off, 1 Wi-Fi only, 2 always
+    private var sweep: LiveSweep? = null
+    private var sweepSite = ""
+    private var liveJob: Job? = null
+
+    /** History frames plus the live sweep as the newest frame. */
+    val displayFrames: List<RadarFrame>
+        get() = live?.let { frames + it } ?: frames
+
+    fun chooseLiveMode(m: Int) {
+        liveMode = m
+        prefs.edit().putInt("liveMode", m).apply()
+        liveJob?.cancel()
+        if (m == 0 || !liveAllowed()) { live = null; liveAz = null }
+        reloadRadar(resume = true)
+    }
+
+    private fun liveAllowed(): Boolean = when (liveMode) {
+        2 -> true
+        1 -> {
+            val cm = getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java)
+            cm?.isActiveNetworkMetered == false
+        }
+        else -> false
+    }
+
+    private fun startLive(s: Site, p: Product) {
+        val enc = Level2.encodingFor(p.kind) ?: return
+        if (!liveAllowed()) return
+        val newest = frames.lastOrNull() ?: return
+        val sw = sweep?.takeIf { it.product == p && it.targetElev == newest.elevation && sweepSite == s.icao }
+            ?: LiveSweep(p, newest.elevation).also { n -> frames.forEach(n::seed) }
+        sweep = sw; sweepSite = s.icao
+        liveJob?.cancel()
+        liveJob = viewModelScope.launch {
+            while (isActive) {
+                try {
+                    LiveRadarFeed.stream(s.icao, enc) { rad, newVol ->
+                        if (newVol) sw.newVolume()
+                        if (sw.add(rad)) publishLive(sw)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    delay(10_000) // stream hiccup: Level 3 keeps the map current meanwhile
+                }
+            }
+        }
+    }
+
+    private fun publishLive(sw: LiveSweep) {
+        if (sw !== sweep || sw.liveRadials == 0) return
+        val ref = frames.lastOrNull() ?: return
+        val wasLatest = frameIndex !in displayFrames.indices || frameIndex == displayFrames.lastIndex
+        live = sw.toFrame(ref.values, ref.folded, ref.palette)
+        liveAz = sw.lastAz
+        if (!playing && wasLatest) frameIndex = -1
+    }
+
+    private fun noteTilt(f: RadarFrame) {
+        if (product.tilted) tiltInfo = tiltInfo + (tilt to f.elevation)
+    }
+
+    /** Checks which tilts currently have data, with their elevation angles. */
+    fun probeTilts() {
+        val s = site ?: return
+        val p = product
+        if (!p.tilted) return
+        viewModelScope.launch {
+            val res = Products.TILTS.map { t ->
+                async {
+                    t to runCatching {
+                        val refs = RadarFeed.latest(s.id3, p.code(t), 1)
+                        refs.lastOrNull()?.takeIf { System.currentTimeMillis() - it.timeMs < 30 * 60_000L }?.let { RadarFeed.load(it, p).elevation }
+                    }.getOrNull()
+                }
+            }.awaitAll().toMap()
+            if (site == s && product == p) tiltInfo = res
+        }
+    }
+
+    // ---- Loop ----
+
+    fun togglePlay() = if (playing) stopLoop() else startLoop()
+
+    private fun startLoop() {
+        if (displayFrames.size < 2) return
+        playing = true
+        loopJob = viewModelScope.launch {
+            if (frameIndex !in displayFrames.indices || frameIndex == displayFrames.lastIndex) frameIndex = 0
+            while (isActive) {
+                val n = displayFrames.lastIndex
+                delay(if (frameIndex >= n) 1400L else longArrayOf(600, 400, 250, 140)[loopSpeed.coerceIn(1, 4) - 1])
+                frameIndex = if (frameIndex >= displayFrames.lastIndex) 0 else frameIndex + 1
+            }
+        }
+    }
+
+    fun stopLoop() {
+        loopJob?.cancel(); loopJob = null
+        playing = false
+    }
+
+    private var lastScrubAt = 0L
+
+    /** Shows a specific frame (from the timeline); snaps back to live after 90 s. */
+    fun pickFrame(i: Int) {
+        stopLoop()
+        lastScrubAt = System.currentTimeMillis()
+        frameIndex = i.coerceIn(0, maxOf(0, displayFrames.lastIndex))
+    }
+
+    fun step(dir: Int) {
+        stopLoop()
+        lastScrubAt = System.currentTimeMillis()
+        val f = displayFrames
+        if (f.isEmpty()) return
+        val i = if (frameIndex in f.indices) frameIndex else f.lastIndex
+        frameIndex = (i + dir).coerceIn(0, f.lastIndex)
+    }
+
+    // ---- Lightning, warnings, clock ----
+
+    /** Pick everything up again immediately when the app comes back to the foreground. */
+    fun onResume() {
+        restartPolling()
+        if (site != null) reloadRadar(resume = true)
+    }
+
+    /** Stop all network activity in the background. */
+    fun onPause() {
+        pollJobs.forEach { it.cancel() }; pollJobs = emptyList()
+        radarJob?.cancel(); liveJob?.cancel()
+        stopLoop()
+    }
+
+    /** The next thunder front due to reach you, if any. */
+    var thunder by mutableStateOf<Thunder?>(null); private set
+
+    private fun updateThunder() {
+        val loc = myLoc
+        if (loc == null || !layers.lightning) { thunder = null; return }
+        val nowMs = System.currentTimeMillis()
+        var best: Thunder? = null
+        for (f in flashes) {
+            if (kotlin.math.abs(f.lat - loc.first) > 0.2 || kotlin.math.abs(f.lon - loc.second) > 0.25) continue
+            val d = Earth.distanceKm(loc.first, loc.second, f.lat.toDouble(), f.lon.toDouble())
+            if (d > Thunder.AUDIBLE_KM) continue
+            val arrive = f.timeMs + (d / Thunder.SOUND_KM_PER_S * 1000).toLong()
+            val eta = arrive - nowMs
+            if (eta < -4_000) continue // already passed
+            if (best == null || eta < best.etaMs) best = Thunder(d, Earth.bearingDeg(loc.first, loc.second, f.lat.toDouble(), f.lon.toDouble()), eta)
+        }
+        thunder = best
+    }
+
+    private fun restartPolling() {
+        pollJobs.forEach { it.cancel() }
+        pollJobs = listOf(
+            viewModelScope.launch {
+                while (isActive) {
+                    if (layers.lightning) pollLightning()
+                    // GOES writes a file per 20 s; it lands ~5 s after the window closes.
+                    // Sleep until the next one is due, then retry briskly until it appears.
+                    val end = lightning.newestEndMs
+                    val due = end + 20_000 + 5_000 - System.currentTimeMillis()
+                    delay(if (end == 0L) 5_000 else due.coerceIn(1_500, 12_000))
+                }
+            },
+            viewModelScope.launch {
+                while (isActive) {
+                    if (layers.warnings) runCatching { AlertFeed.fetch() }.onSuccess { if (it != null) setAlerts(it) }
+                    delay(15_000)
+                }
+            },
+            viewModelScope.launch {
+                while (isActive) {
+                    now = System.currentTimeMillis()
+                    updateThunder()
+                    // Don't leave an old frame on screen: return to the latest after 90 s idle.
+                    if (!playing && frameIndex != -1 && frameIndex != displayFrames.lastIndex && now - lastScrubAt > 90_000) frameIndex = -1
+                    delay(1_000)
+                }
+            },
+        )
+    }
+
+    private suspend fun pollLightning() {
+        val window = layers.lightningMinutes * 60_000L
+        // On a cold start show the last two minutes right away, then backfill the rest.
+        if (lightningAt == 0L) pollLightning(minOf(window, 120_000L), cold = true)
+        pollLightning(window, cold = lightningAt == 0L)
+    }
+
+    private suspend fun pollLightning(window: Long, cold: Boolean) {
+        val c = cam
+        val west = c == null || c.toWorldX(0f) < Merc.x(-104.0)
+        runCatching { lightning.poll(window, west) }
+            .onSuccess { res ->
+                val nowMs = System.currentTimeMillis()
+                // Markers appear as soon as data arrives; timing is shown by each flash's
+                // thunder front, which is drawn where the sound really is right now.
+                val list = res.all
+                flashes = list
+                lightningAt = nowMs
+                lightningError = false
+                flashBuf = withContext(Dispatchers.Default) {
+                    val a = FloatArray(list.size * 4)
+                    var k = 0
+                    for (f in list) {
+                        a[k++] = Merc.x(f.lon.toDouble()).toFloat(); a[k++] = Merc.y(f.lat.toDouble()).toFloat()
+                        a[k++] = (f.timeMs - flashBase) / 1000f
+                        a[k++] = if (f.showMs == 0L) -1e6f else (f.showMs - flashBase) / 1000f
+                    }
+                    FlashBuf(a, list.size, flashBase)
+                }
+                updateNearest()
+            }
+            .onFailure { if (it is CancellationException) throw it; lightningError = true }
+    }
+
+    fun updateNearest() {
+        val loc = myLoc ?: run { nearest = null; return }
+        val nowMs = System.currentTimeMillis()
+        var best: Flash? = null; var bestD = Double.MAX_VALUE; var n5 = 0
+        for (f in flashes) {
+            if (kotlin.math.abs(f.lat - loc.first) > 1.5 || kotlin.math.abs(f.lon - loc.second) > 2.0) continue
+            val d = Earth.distanceKm(loc.first, loc.second, f.lat.toDouble(), f.lon.toDouble())
+            if (d < 80 && nowMs - f.timeMs < 5 * 60_000) n5++
+            if (d < bestD) { bestD = d; best = f }
+        }
+        nearest = best?.takeIf { bestD < 80 }?.let {
+            NearestFlash(bestD, Earth.bearingDeg(loc.first, loc.second, it.lat.toDouble(), it.lon.toDouble()), nowMs - it.timeMs, n5)
+        }
+    }
+
+    private suspend fun setAlerts(list: List<Alert>) {
+        alerts = list
+        alertShapes = withContext(Dispatchers.Default) {
+            list.map { a ->
+                val pts = ArrayList<Float>()
+                for (r in a.rings) for (i in 1 until r.size) {
+                    pts += Merc.x(r[i - 1].second).toFloat(); pts += Merc.y(r[i - 1].first).toFloat()
+                    pts += Merc.x(r[i].second).toFloat(); pts += Merc.y(r[i].first).toFloat()
+                }
+                AlertShape(pts.toFloatArray(), a.argb)
+            }
+        }
+    }
+
+    fun alertAt(lat: Double, lon: Double): Alert? = alerts.lastOrNull { a -> a.rings.any { inside(it, lat, lon) } }
+
+    private fun inside(r: List<Pair<Double, Double>>, lat: Double, lon: Double): Boolean {
+        var c = false
+        var j = r.size - 1
+        for (i in r.indices) {
+            val (yi, xi) = r[i]; val (yj, xj) = r[j]
+            if ((yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) c = !c
+            j = i
+        }
+        return c
+    }
+
+    fun nearestSite(lat: Double, lon: Double): Site? =
+        base?.sites?.minByOrNull { Earth.distanceKm(lat, lon, it.lat, it.lon) }
+}
