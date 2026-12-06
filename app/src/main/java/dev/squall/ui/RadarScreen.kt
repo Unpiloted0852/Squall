@@ -217,6 +217,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                 Modifier.fillMaxSize(), sweepLine, labels, ly.tdwr,
                 radarAt = vm.site?.takeIf { vm.product.kind == ProductKind.VEL && tool != Tool.MEASURE && (tool == Tool.INSPECT || inspect != null) }
                     ?.let { onScreen(Offset(cam.toScreenX(it.wx), cam.toScreenY(it.wy))) },
+                radarSpeed = (if (tool != Tool.NONE) centre else inspect)?.let { p -> frame?.let { velocityAt(it, cam, p) } },
                 roadAlpha = ly.roadOpacity,
             ) { m ->
                 mapView?.let { it.renderer.marks = m; it.requestRender() }
@@ -506,6 +507,17 @@ private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset,
 }
 
 // ---------------------------------------------------------------- bottom
+
+/** Radial velocity (knots) at a screen point of [cam], or null where there is no velocity echo. */
+private fun velocityAt(frame: RadarFrame, cam: Cam, p: Offset): Float? {
+    if (frame.product.kind != ProductKind.VEL) return null
+    val lat = Merc.lat(cam.toWorldY(p.y)); val lon = Merc.lon(cam.toWorldX(p.x))
+    val gr = Earth.distanceKm(frame.lat, frame.lon, lat, lon)
+    val az = Earth.bearingDeg(frame.lat, frame.lon, lat, lon)
+    val lvl = frame.levelAt(gr / kotlin.math.cos(Math.toRadians(frame.elevation.toDouble())), az)
+    if (lvl < 0 || frame.folded[lvl]) return null
+    return frame.values[lvl].takeIf { !it.isNaN() }
+}
 
 @Composable
 private fun RoundButton(icon: ImageVector, desc: String, active: Boolean = false, onClick: () -> Unit) {

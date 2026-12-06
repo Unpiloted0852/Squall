@@ -54,6 +54,8 @@ fun MapOverlay(
     showTdwr: Boolean = true,
     /** Screen position of the radar, to draw a tail from the crosshair pointing at it (velocity). */
     radarAt: Offset? = null,
+    /** Radial velocity under the crosshair in knots (negative toward the radar); null when there's none. */
+    radarSpeed: Float? = null,
     /** Opacity for route shields, matching the road layer. */
     roadAlpha: Float = 1f,
     publish: (MapMarks) -> Unit,
@@ -81,11 +83,19 @@ fun MapOverlay(
                 val len = kotlin.math.hypot(dx, dy)
                 if (len > 16 * d) {
                     val ux = dx / len; val uy = dy / len
-                    val end = minOf(len, 64 * d)
+                    // Always points at the radar; its length grows with the speed, and its colour says
+                    // which way: green coming toward the radar, red going away (as on the colour scale).
+                    val kt = radarSpeed?.takeIf { !it.isNaN() }
+                    val end = minOf(len, (14 + 18 + kotlin.math.abs(kt ?: 0f) * 0.9f).coerceAtMost(124f) * d)
+                    val (line, head) = when {
+                        kt == null || kotlin.math.abs(kt) < 1f -> paints.tail to paints.tailHead
+                        kt < 0 -> paints.tailIn to paints.tailInHead
+                        else -> paints.tailOut to paints.tailOutHead
+                    }
                     val x0 = x + ux * 14 * d; val y0 = y + uy * 14 * d
                     val x1 = x + ux * end; val y1 = y + uy * end
                     c.drawLine(x0, y0, x1, y1, paints.tailHalo)
-                    c.drawLine(x0, y0, x1, y1, paints.tail)
+                    c.drawLine(x0, y0, x1, y1, line)
                     // Arrowhead at the far end, pointing at the radar.
                     val a = 6 * d
                     val px = -uy; val py = ux
@@ -95,7 +105,7 @@ fun MapOverlay(
                         lineTo(x1 - ux * a * 0.2f - px * a * 0.7f, y1 - uy * a * 0.2f - py * a * 0.7f)
                         close()
                     }
-                    c.drawPath(path, paints.tailHead)
+                    c.drawPath(path, head)
                 }
             }
         }
@@ -347,6 +357,10 @@ class OverlayPaints(private val d: Float, val siteScale: Float = 1f) {
     val tail = p(0xFF2DD4BF, style = Paint.Style.STROKE, stroke = 2f).apply { strokeCap = Paint.Cap.ROUND }
     val tailHalo = p(0x80000000, style = Paint.Style.STROKE, stroke = 4.5f).apply { strokeCap = Paint.Cap.ROUND }
     val tailHead = p(0xFF2DD4BF)
+    val tailIn = p(0xFF22C55E, style = Paint.Style.STROKE, stroke = 2.5f).apply { strokeCap = Paint.Cap.ROUND }
+    val tailInHead = p(0xFF22C55E)
+    val tailOut = p(0xFFEF4444, style = Paint.Style.STROKE, stroke = 2.5f).apply { strokeCap = Paint.Cap.ROUND }
+    val tailOutHead = p(0xFFEF4444)
     private val halos = HashMap<Paint, Paint>()
     fun halo(src: Paint) = halos.getOrPut(src) {
         Paint(src).apply { style = Paint.Style.STROKE; strokeWidth = 3f * d; color = 0xD00B0F14.toInt(); strokeJoin = Paint.Join.ROUND }
