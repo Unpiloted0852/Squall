@@ -354,7 +354,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 try {
                     LiveRadarFeed.stream(s.icao, enc) { rad, newVol ->
                         if (newVol) sw.newVolume()
-                        if (sw.add(rad)) publishLive(sw)
+                        // Never paint an old volume over current data.
+                        val cutoff = System.currentTimeMillis() - 30 * 60_000L
+                        if (sw.add(rad.filter { it.timeMs >= cutoff })) publishLive(sw)
                     }
                 } catch (e: CancellationException) {
                     throw e

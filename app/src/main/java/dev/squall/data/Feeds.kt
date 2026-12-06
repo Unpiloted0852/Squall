@@ -300,8 +300,17 @@ object LiveRadarFeed {
     private suspend fun currentVolume(icao: String): Int? {
         val nums = Net.s3Prefixes(BUCKET, "$icao/").mapNotNull { it.removePrefix("$icao/").trimEnd('/').toIntOrNull() }.sorted()
         if (nums.isEmpty()) return null
-        // Volume numbers wrap at 999, so compare the start time of the highest and lowest folders.
-        val cands = (nums.takeLast(2) + nums.take(2)).distinct()
+        // Volume numbers wrap at 999 and the bucket keeps about two days, so the folders form one
+        // run with a single hole: the newest volume sits just before the widest gap (counting
+        // round the wrap). Check its neighbours and the ends too, and let start times decide.
+        var cut = nums.lastIndex
+        var widest = nums.first() + 999 - nums.last()
+        for (i in 0 until nums.lastIndex) {
+            val g = nums[i + 1] - nums[i]
+            if (g > widest) { widest = g; cut = i }
+        }
+        val cands = (listOf(cut - 1, cut, cut + 1).filter { it in nums.indices }.map { nums[it] } +
+            nums.takeLast(2) + nums.take(2)).distinct()
         return coroutineScope {
             cands.map { n -> async { n to Net.s3List(BUCKET, "$icao/$n/", maxKeys = 1, maxPages = 1).firstOrNull() } }
                 .awaitAll().filter { it.second != null }

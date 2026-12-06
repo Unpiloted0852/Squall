@@ -1,0 +1,1 @@
+- Live sweep: fixed some radars showing an old scan instead of the current one
