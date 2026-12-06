@@ -68,8 +68,21 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var tilesVersion by mutableStateOf(0)
     var loopCount by mutableStateOf(prefs.getInt("loopCount", 10)); private set
     var loopSpeed by mutableStateOf(prefs.getInt("loopSpeed", 2)) // 1..4
+
+    /** Background alerts for warnings at the phone's location. */
+    var alertWatch by mutableStateOf(prefs.getBoolean(WarningService.PREF, false))
+    /** Set by the activity: asks for permissions as needed, then turns the watch on or off. */
+    var onAlertWatch: ((Boolean) -> Unit)? = null
+    fun refreshAlertWatch() { alertWatch = prefs.getBoolean(WarningService.PREF, false) }
+    var alertLoud by mutableStateOf(prefs.getBoolean(WarningService.PREF_LOUD, false)); private set
+    fun updateAlertLoud(on: Boolean) { alertLoud = on; prefs.edit().putBoolean(WarningService.PREF_LOUD, on).apply() }
     var cam by mutableStateOf<Cam?>(null)
     var myLoc by mutableStateOf<Pair<Double, Double>?>(null)
+
+    /** The map keeps itself centred on [myLoc] while this is on. */
+    var follow by mutableStateOf(false); private set
+    var onFollow: ((Boolean) -> Unit)? = null
+    fun setFollowing(on: Boolean) { if (follow != on) { follow = on; onFollow?.invoke(on) } }
     var flashes by mutableStateOf<List<Flash>>(emptyList()); private set
     var flashBuf by mutableStateOf<FlashBuf?>(null); private set
     var lightningAt by mutableStateOf(0L); private set
@@ -168,6 +181,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (old.siteMode != l.siteMode) e.putInt("siteMode", l.siteMode); b("lightning", old.lightning, l.lightning); b("warnings", old.warnings, l.warnings)
         b("rings", old.rings, l.rings); b("counties", old.counties, l.counties)
         if (old.roadLevel != l.roadLevel) e.putInt("roadLevel", l.roadLevel)
+        if (old.roadOpacity != l.roadOpacity) e.putFloat("roadOpacity", l.roadOpacity)
         if (old.radarOpacity != l.radarOpacity) e.putFloat("opacity", l.radarOpacity)
         if (old.lightningMinutes != l.lightningMinutes) e.putInt("lwin", l.lightningMinutes)
         e.putInt("loopSpeed", loopSpeed).apply()
@@ -184,7 +198,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val d = Layers()
         return Layers(
             counties = prefs.getBoolean("counties", d.counties),
-            roadLevel = prefs.getInt("roadLevel", d.roadLevel),
+            roadLevel = prefs.getInt("roadLevel", d.roadLevel), roadOpacity = prefs.getFloat("roadOpacity", d.roadOpacity),
             water = prefs.getBoolean("water", d.water), parks = prefs.getBoolean("parks", d.parks),
             urban = prefs.getBoolean("urban", d.urban), airports = prefs.getBoolean("airports", d.airports),
             rail = prefs.getBoolean("rail", d.rail), buildings = prefs.getBoolean("buildings", d.buildings),

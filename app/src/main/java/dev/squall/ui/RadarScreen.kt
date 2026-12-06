@@ -25,6 +25,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.activity.compose.BackHandler
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +80,23 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
     val frame = vm.current
 
     var mapView by remember { mutableStateOf<MapGLView?>(null) }
+    var fullscreen by remember { mutableStateOf(false) }
+    var hint by remember { mutableStateOf<String?>(null) }
+    var hintSeq by remember { mutableIntStateOf(0) }
+    fun showHint(t: String) { hint = t; hintSeq++ }
+    LaunchedEffect(hintSeq) { if (hint != null) { delay(1800); hint = null } }
+
+    // Full screen hides the system bars and everything but the map; double-tap or Back leaves it.
+    val view = LocalView.current
+    LaunchedEffect(fullscreen) {
+        val win = (view.context as? android.app.Activity)?.window ?: return@LaunchedEffect
+        val ctl = WindowCompat.getInsetsController(win, view)
+        if (fullscreen) {
+            ctl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            ctl.hide(WindowInsetsCompat.Type.systemBars())
+        } else ctl.show(WindowInsetsCompat.Type.systemBars())
+    }
+    BackHandler(fullscreen) { fullscreen = false }
 
     Box(Modifier.fillMaxSize().background(if (vm.layers.oled) Color.Black else Color(0xFF0B0F14))) {
         AndroidView(
@@ -106,6 +129,11 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                             if (vm.layers.warnings) vm.alertAt(Merc.lat(c.toWorldY(y)), Merc.lon(c.toWorldX(x)))?.let { alertShown = it }
                         }
                         override fun onInspect(x: Float, y: Float) { inspect = Offset(x, y - 56 * density) }
+                        override fun onUserPan() { vm.setFollowing(false) }
+                        override fun onDoubleTap(x: Float, y: Float) {
+                            fullscreen = !fullscreen
+                            if (fullscreen) showHint("Double-tap to exit full screen")
+                        }
                     }
                     mapView = v
                 }
@@ -133,6 +161,16 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             mv?.renderer?.measureFrom = if (tool == Tool.MEASURE) measureFrom else null
             mv?.requestRender()
         }
+        LaunchedEffect(mv, vm.follow) { mv?.lockCenter = vm.follow }
+        var followCentred by remember { mutableStateOf(false) }
+        LaunchedEffect(mv, vm.myLoc, vm.follow) {
+            val l = vm.myLoc
+            if (!vm.follow) { followCentred = false; return@LaunchedEffect }
+            if (l == null || mv == null) return@LaunchedEffect
+            // The first fix after turning follow on also zooms in to a useful scale.
+            mv.setCamera(l.first, l.second, if (followCentred) null else maxOf(vm.cam?.zoom ?: 7.0, 7.0), true)
+            followCentred = true
+        }
         LaunchedEffect(Unit) { snapshotFlow { vm.cam }.collect { c -> if (c != null) vm.saveCamera(c) } }
 
         val cam = vm.cam
@@ -154,12 +192,14 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                 Modifier.fillMaxSize(), sweepLine, labels, ly.tdwr,
                 radarAt = vm.site?.takeIf { vm.product.kind == ProductKind.VEL && tool != Tool.MEASURE && (tool == Tool.INSPECT || inspect != null) }
                     ?.let { Offset(cam.toScreenX(it.wx), cam.toScreenY(it.wy)) },
+                roadAlpha = ly.roadOpacity,
             ) { m ->
                 mapView?.let { it.renderer.marks = m; it.requestRender() }
             }
         }
 
         Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
+            if (!fullscreen) {
             StatusBar(vm, frame, onSite = { sheet = Sheet.SITES }, onProduct = { sheet = Sheet.PRODUCTS })
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.Top) {
@@ -167,6 +207,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                     LightningChip(vm)
                     vm.error?.let { ErrorChip(it) { vm.refresh() } }
                 }
+            }
             }
             val point = if (tool == Tool.INSPECT && cam != null) Offset(cam.width / 2f, cam.height / 2f) else inspect
             AnimatedVisibility(tool != Tool.MEASURE && point != null && cam != null, enter = fadeIn(), exit = fadeOut()) {
@@ -180,7 +221,16 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
                 Text("© OpenStreetMap", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.weight(1f).padding(start = 2.dp))
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!fullscreen) Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val mode = vm.layers.siteMode
+                RoundButton(
+                    when (mode) { 2 -> Icons.Default.CellTower; 1 -> Icons.Default.Adjust; else -> Icons.Default.VisibilityOff },
+                    "Radar sites",
+                ) {
+                    val next = when (mode) { 2 -> 1; 1 -> 0; else -> 2 }
+                    vm.updateLayers(vm.layers.copy(siteMode = next))
+                    showHint(when (next) { 2 -> "All radar sites"; 1 -> "Selected radar only"; else -> "Radar sites hidden" })
+                }
                 RoundButton(Icons.Default.Colorize, "Inspect", active = tool == Tool.INSPECT) {
                     inspect = null
                     tool = if (tool == Tool.INSPECT) Tool.NONE else Tool.INSPECT
@@ -192,25 +242,37 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                         measureFrom = vm.myLoc ?: vm.cam?.let { it.lat to it.lon }
                     }
                 }
-                RoundButton(Icons.Default.MyLocation, "My location") {
-                    onLocate()
-                    vm.myLoc?.let { (la, lo) -> mapView?.setCamera(la, lo, maxOf(vm.cam?.zoom ?: 7.0, 7.0), true) }
+                RoundButton(if (vm.follow) Icons.Default.Navigation else Icons.Default.MyLocation, "Follow my location", active = vm.follow) {
+                    if (vm.follow) vm.setFollowing(false) else {
+                        onLocate()
+                        vm.setFollowing(true)
+                    }
                 }
                 }
             }
+            if (!fullscreen) {
             Spacer(Modifier.height(8.dp))
             if (vm.displayFrames.size > 1) { Timeline(vm); Spacer(Modifier.height(6.dp)) }
             Legend(vm.product, frame)
             Spacer(Modifier.height(6.dp))
             Toolbar(vm, onSites = { sheet = Sheet.SITES }, onProducts = { sheet = Sheet.PRODUCTS }, onLayers = { sheet = Sheet.LAYERS }) {
-                vm.site?.let { mapView?.setCamera(it.lat, it.lon, 6.3, true) }
+                vm.site?.let { vm.setFollowing(false); mapView?.setCamera(it.lat, it.lon, 6.3, true) }
             }
+            }
+        }
+
+        AnimatedVisibility(hint != null, Modifier.align(Alignment.Center), enter = fadeIn(), exit = fadeOut()) {
+            Text(
+                hint ?: "", color = Color.White, fontSize = 13.sp,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xCC10151C)).padding(horizontal = 14.dp, vertical = 8.dp),
+            )
         }
 
         when (sheet) {
             Sheet.PRODUCTS -> ProductSheet(vm) { sheet = Sheet.NONE }
             Sheet.SITES -> SiteSheet(vm, onPick = { s ->
                 vm.selectSite(s); sheet = Sheet.NONE
+                vm.setFollowing(false)
                 mapView?.setCamera(s.lat, s.lon, maxOf(vm.cam?.zoom ?: 6.3, 6.0), true)
             }) { sheet = Sheet.NONE }
             Sheet.LAYERS -> LayerSheet(vm) { sheet = Sheet.NONE }

@@ -21,6 +21,9 @@ interface MapListener {
     fun onCamera(cam: Cam)
     fun onTap(x: Float, y: Float)
     fun onInspect(x: Float, y: Float)
+    fun onDoubleTap(x: Float, y: Float)
+    /** The user dragged the map. */
+    fun onUserPan() {}
 }
 
 @SuppressLint("ViewConstructor")
@@ -114,6 +117,9 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
         Choreographer.getInstance().removeFrameCallback(flingFrame)
     }
 
+    /** While following a location, pinches zoom about the centre and two-finger drags don't pan. */
+    var lockCenter = false
+
     private fun zoomAround(fx: Float, fy: Float, newZoom: Double) {
         val nz = newZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
         val before = cam()
@@ -140,6 +146,7 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
             if (inspecting || scaling) return true
+            listener?.onUserPan()
             val s = cam().scale
             cx += dx / s; cy += dy / s
             publish(); return true
@@ -153,7 +160,7 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
             return true
         }
 
-        override fun onDoubleTap(e: MotionEvent): Boolean { animateZoom(e.x, e.y, 1.0); return true }
+        override fun onDoubleTap(e: MotionEvent): Boolean { listener?.onDoubleTap(e.x, e.y); return true }
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean { listener?.onTap(e.x, e.y); return true }
 
@@ -169,7 +176,8 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
     private val scaler = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(d: ScaleGestureDetector): Boolean { scaling = true; twoFingerTap = false; return true }
         override fun onScale(d: ScaleGestureDetector): Boolean {
-            zoomAround(d.focusX, d.focusY, zoom + ln(d.scaleFactor.toDouble()) / ln(2.0))
+            if (lockCenter) zoomAround(width / 2f, height / 2f, zoom + ln(d.scaleFactor.toDouble()) / ln(2.0))
+            else zoomAround(d.focusX, d.focusY, zoom + ln(d.scaleFactor.toDouble()) / ln(2.0))
             return true
         }
     }).apply { isQuickScaleEnabled = false }
@@ -197,7 +205,7 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
                 else if (e.pointerCount >= 2) {
                     // Two-finger pan alongside pinch.
                     val mx = (e.getX(0) + e.getX(1)) / 2; val my = (e.getY(0) + e.getY(1)) / 2
-                    if (scaling) {
+                    if (scaling && !lockCenter) {
                         val s = cam().scale
                         cx -= (mx - lastPanX) / s; cy -= (my - lastPanY) / s
                         publish()

@@ -206,6 +206,8 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                 }
             }
             Toggle("Warnings", "Tornado, severe thunderstorm, flash flood and marine warnings from the NWS", l.warnings) { vm.updateLayers(l.copy(warnings = it)) }
+            Toggle("Alert me for warnings here", "Sounds the emergency tone when a warning is issued for your current location. Not a replacement for official alerts", vm.alertWatch) { vm.onAlertWatch?.invoke(it) }
+            if (vm.alertWatch) Toggle("Ring even on silent", "Plays the alert at alarm volume when your ringer is silenced or on vibrate", vm.alertLoud) { vm.updateAlertLoud(it) }
             Text("Radar sites", color = Color.White, fontSize = 15.sp)
             Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(2 to "All", 1 to "Selected only", 0 to "Hidden").forEach { (m, n) -> Chip(n, l.siteMode == m) { vm.updateLayers(l.copy(siteMode = m)) } }
@@ -218,6 +220,13 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
             Text("Roads", color = Color.White, fontSize = 15.sp)
             Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(2 to "All streets", 1 to "Main roads", 0 to "Off").forEach { (m, n) -> Chip(n, l.roadLevel == m) { vm.updateLayers(l.copy(roadLevel = m)) } }
+            }
+            if (l.roadLevel > 0) {
+                Text("Road opacity  ${(l.roadOpacity * 100).toInt()}%", color = TextDim, fontSize = 12.sp)
+                Slider(
+                    value = l.roadOpacity, onValueChange = { vm.updateLayers(l.copy(roadOpacity = it)) }, valueRange = 0.15f..1f,
+                    colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent),
+                )
             }
             Toggle("Place names", null, l.cities) { vm.updateLayers(l.copy(cities = it)) }
             Toggle("Water and rivers", null, l.water) { vm.updateLayers(l.copy(water = it)) }

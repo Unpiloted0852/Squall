@@ -220,7 +220,9 @@ class Alert(
 )
 
 object AlertFeed {
-    private val events = listOf(
+    const val USER_AGENT = "Squall (github.com/Unpiloted0852/Squall)"
+
+    val events = listOf(
         "Tornado Warning", "Severe Thunderstorm Warning", "Flash Flood Warning",
         "Special Marine Warning", "Snow Squall Warning", "Extreme Wind Warning",
     )
@@ -233,7 +235,7 @@ object AlertFeed {
     suspend fun fetch(): List<Alert>? {
         val url = "https://api.weather.gov/alerts/active?status=actual&event=" +
             events.joinToString(",") { URLEncoder.encode(it, "UTF-8") }
-        val (body, tag) = Net.conditional(url, etag, mapOf("User-Agent" to "Squall (github.com/Unpiloted0852/Squall)", "Accept" to "application/geo+json"))
+        val (body, tag) = Net.conditional(url, etag, mapOf("User-Agent" to USER_AGENT, "Accept" to "application/geo+json"))
             ?: return null
         val json = JSONObject(body)
         val feats = json.optJSONArray("features") ?: return emptyList()

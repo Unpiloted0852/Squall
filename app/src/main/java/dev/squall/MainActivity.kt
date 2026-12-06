@@ -6,7 +6,10 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -27,9 +30,17 @@ class MainActivity : ComponentActivity() {
 
     private val locListener = LocationListener { onLocation(it) }
 
+    private val prefs by lazy { getSharedPreferences("squall", MODE_PRIVATE) }
+
+    private val askNotify = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { setAlertWatch(true, asked = true) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Keep the screen awake while Squall is in front.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        vm.onAlertWatch = { setAlertWatch(it) }
+        vm.onFollow = { startLocation() }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Color(0xFF0B0F14), surface = Color(0xFF10151C))) {
                 RadarScreen(vm, onLocate = { ensureLocation() })
@@ -37,6 +48,29 @@ class MainActivity : ComponentActivity() {
         }
         ensureLocation()
         Updater.checkInBackground(this)
+        if (prefs.getBoolean(WarningService.PREF, false)) WarningService.start(this)
+    }
+
+    private fun granted(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+
+    private fun setAlertWatch(on: Boolean, asked: Boolean = false) {
+        if (on) {
+            val need = buildList {
+                if (!hasLocation()) { add(Manifest.permission.ACCESS_FINE_LOCATION); add(Manifest.permission.ACCESS_COARSE_LOCATION) }
+                if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (need.isNotEmpty()) {
+                if (!asked) askNotify.launch(need.toTypedArray())
+                else Toast.makeText(this, "Squall needs location and notification access for warning alerts", Toast.LENGTH_LONG).show()
+                return
+            }
+            prefs.edit().putBoolean(WarningService.PREF, true).apply()
+            WarningService.start(this)
+        } else {
+            prefs.edit().putBoolean(WarningService.PREF, false).apply()
+            WarningService.stop(this)
+        }
+        vm.refreshAlertWatch()
     }
 
     private fun hasLocation() =
@@ -54,8 +88,10 @@ class MainActivity : ComponentActivity() {
             runCatching { lm.getLastKnownLocation(p)?.let { onLocation(it) } }
         }
         lm.removeUpdates(locListener)
+        // Following the map along needs frequent fixes; otherwise an occasional update is plenty.
+        val (ms, m) = if (vm.follow) 2_000L to 3f else 60_000L to 200f
         for (p in listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)) {
-            runCatching { if (lm.isProviderEnabled(p)) lm.requestLocationUpdates(p, 60_000L, 200f, locListener, mainLooper) }
+            runCatching { if (lm.isProviderEnabled(p)) lm.requestLocationUpdates(p, ms, m, locListener, mainLooper) }
         }
     }
 
@@ -67,6 +103,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.onResume()
+        vm.refreshAlertWatch()
         if (hasLocation()) startLocation()
     }
 

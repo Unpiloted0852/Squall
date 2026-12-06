@@ -54,12 +54,14 @@ fun MapOverlay(
     showTdwr: Boolean = true,
     /** Screen position of the radar, to draw a tail from the crosshair pointing at it (velocity). */
     radarAt: Offset? = null,
+    /** Opacity for route shields, matching the road layer. */
+    roadAlpha: Float = 1f,
     publish: (MapMarks) -> Unit,
 ) {
     val d = cam.density
     val paints = remember(d) { OverlayPaints(d) }
-    val marks = remember(cam, selected, myLoc, showCities, siteMode, sweep, tileLabels, showTdwr) {
-        Layout(cam, paints, hits).run {
+    val marks = remember(cam, selected, myLoc, showCities, siteMode, sweep, tileLabels, showTdwr, roadAlpha) {
+        Layout(cam, paints, hits, roadAlpha).run {
             build(base, selected, myLoc, showCities, siteMode, tileLabels, showTdwr)
             MapMarks(out, sweep?.let { sweepLine(it) })
         }
@@ -114,7 +116,7 @@ private fun sweepLine(s: Triple<Pair<Double, Double>, Float, Float>): FloatArray
     return floatArrayOf(Merc.x(lo).toFloat(), Merc.y(la).toFloat(), Merc.x(Math.toDegrees(l2)).toFloat(), Merc.y(Math.toDegrees(p2)).toFloat())
 }
 
-private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits) {
+private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits, val roadAlpha: Float) {
     val d = cam.density
     val w = cam.width.toFloat(); val h = cam.height.toFloat()
     val placed = ArrayList<RectF>()
@@ -124,7 +126,7 @@ private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits
      * Places one item. [rel] is its box relative to the anchor; [draw] paints it with the anchor
      * at the origin. Bitmaps are cached by [key], which must capture everything that affects pixels.
      */
-    fun put(key: String, wx: Double, wy: Double, rel: RectF, collide: Boolean = true, draw: (Canvas) -> Unit): RectF? {
+    fun put(key: String, wx: Double, wy: Double, rel: RectF, collide: Boolean = true, alpha: Float = 1f, draw: (Canvas) -> Unit): RectF? {
         val x = cam.toScreenX(wx); val y = cam.toScreenY(wy)
         val r = RectF(rel).apply { offset(x, y) }
         if (collide && placed.any { RectF.intersects(it, r) }) return null
@@ -139,7 +141,7 @@ private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits
             draw(c)
             Sprite(bmp, ox, oy).also { spriteCache.put(k, it) }
         }
-        out += PlacedSprite(wx, wy, s)
+        out += PlacedSprite(wx, wy, s, alpha)
         return r
     }
 
@@ -239,7 +241,7 @@ private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits
                     val (bg, fg) = paints.shield(l.network)
                     val tw = fg.measureText(l.text)
                     val rel = RectF(-tw / 2 - 4 * d, -7 * d, tw / 2 + 4 * d, 7 * d)
-                    val r = put("shield|${l.text}|${l.network}", l.wx, l.wy, rel) { c ->
+                    val r = put("shield|${l.text}|${l.network}", l.wx, l.wy, rel, alpha = roadAlpha) { c ->
                         c.drawRoundRect(rel, 3 * d, 3 * d, bg)
                         c.drawRoundRect(rel, 3 * d, 3 * d, paints.shieldStroke)
                         c.drawText(l.text, 0f, 3.5f * d, fg)

@@ -27,6 +27,8 @@ data class Layers(
     val counties: Boolean = true,
     /** 0 off, 1 highways and main roads, 2 every street. */
     val roadLevel: Int = 0,
+    /** Opacity of roads and route shields, so they can sit quietly under the radar. */
+    val roadOpacity: Float = 0.5f,
     val water: Boolean = true,
     val parks: Boolean = false,
     val urban: Boolean = true,
@@ -50,7 +52,7 @@ data class Layers(
 class Sprite(val bmp: android.graphics.Bitmap, val ox: Int, val oy: Int)
 
 /** A sprite pinned to a world position. */
-class PlacedSprite(val wx: Double, val wy: Double, val sprite: Sprite)
+class PlacedSprite(val wx: Double, val wy: Double, val sprite: Sprite, val alpha: Float = 1f)
 
 /** Everything drawn on top of the map: labels and markers, plus the live sweep line (world coords). */
 class MapMarks(val sprites: List<PlacedSprite>, val sweep: FloatArray?)
@@ -181,7 +183,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
             // Offline fallback: bundled major highways.
             val a = ((c.zoom - 5.0) / 0.8).coerceIn(0.0, 1.0)
             line(1.2f * d * 0.7f)
-            drawArr(roads, GL_LINES, argb((0x90 * a).toInt(), 0x8C, 0x5E, 0x2E))
+            drawArr(roads, GL_LINES, argb((0x90 * a * ly.roadOpacity).toInt(), 0x8C, 0x7A, 0x5E))
         }
         // The bundled coastline is coarse; once tiles draw real shorelines, fade it out.
         val coastA = if (tiled && ly.water) (1.0 - (c.zoom - 7.0) / 1.5).coerceIn(0.0, 1.0) else 1.0
@@ -245,6 +247,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         val locAnchor = glGetUniformLocation(p, "u_anchor")
         val locOff = glGetUniformLocation(p, "u_off")
         val locSize = glGetUniformLocation(p, "u_size")
+        val locAlpha = glGetUniformLocation(p, "u_alpha")
         glActiveTexture(GL_TEXTURE0)
         glBindBuffer(GL_ARRAY_BUFFER, unitQuad)
         glEnableVertexAttribArray(0)
@@ -257,6 +260,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
             glUniform2f(locAnchor, (ps.wx - c.cx).toFloat(), (ps.wy - c.cy).toFloat())
             glUniform2f(locOff, s.ox.toFloat(), s.oy.toFloat())
             glUniform2f(locSize, s.bmp.width.toFloat(), s.bmp.height.toFloat())
+            glUniform1f(locAlpha, ps.alpha)
             glDrawArrays(GL_TRIANGLES, 0, 6)
         }
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
@@ -399,6 +403,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         val z = c.zoom
         fun fade(z0: Double) = ((z - z0) / 0.7).coerceIn(0.0, 1.0)
         fun col(a: Double, rgb: Int) = argb((a * 0xFF).toInt().coerceIn(0, 255), (rgb shr 16) and 0xFF, (rgb shr 8) and 0xFF, rgb and 0xFF)
+        fun rcol(a: Double, rgb: Int) = col(a * ly.roadOpacity, rgb)
         if (ly.airports && z >= 9) {
             drawTileLines(c, slots, LineKind.TAXIWAY, wz(z, 11.0, 0.6, 14.0, 1.6), col(0.6 * fade(11.0), 0x5C6672))
             drawTileLines(c, slots, LineKind.RUNWAY, wz(z, 9.0, 1.2, 14.0, 5.0), col(0.85 * fade(9.0), 0x8A94A2))
@@ -406,15 +411,15 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         if (ly.rail && z >= 8) drawTileLines(c, slots, LineKind.RAIL, wz(z, 8.0, 0.6, 14.0, 1.4), col(0.7 * fade(8.0), 0x6E6478))
         if (ly.roadLevel == 0) return
         if (ly.roadLevel >= 2) {
-            if (z >= 12.3) drawTileLines(c, slots, LineKind.PATH, 0.7f, col(0.45 * fade(12.3), 0x4A525C))
-            if (z >= 10.8) drawTileLines(c, slots, LineKind.MINOR, wz(z, 10.8, 0.6, 14.0, 1.8), col(0.6 * fade(10.8), 0x59616B))
-            if (z >= 9.5) drawTileLines(c, slots, LineKind.TERTIARY, wz(z, 9.5, 0.7, 14.0, 2.2), col(0.7 * fade(9.5), 0x6A717A))
+            if (z >= 12.3) drawTileLines(c, slots, LineKind.PATH, 0.7f, rcol(0.45 * fade(12.3), 0x4A525C))
+            if (z >= 10.8) drawTileLines(c, slots, LineKind.MINOR, wz(z, 10.8, 0.6, 14.0, 1.8), rcol(0.6 * fade(10.8), 0x59616B))
+            if (z >= 9.5) drawTileLines(c, slots, LineKind.TERTIARY, wz(z, 9.5, 0.7, 14.0, 2.2), rcol(0.7 * fade(9.5), 0x6A717A))
         }
-        if (z >= 11.0) drawTileLines(c, slots, LineKind.RAMP, wz(z, 11.0, 0.6, 14.0, 1.3), col(0.4 * fade(11.0), 0x6A6F76))
-        if (z >= 8.0) drawTileLines(c, slots, LineKind.SECONDARY, wz(z, 8.0, 0.7, 14.0, 2.6), col(0.75 * fade(8.0), 0x7A7F86))
-        if (z >= 6.5) drawTileLines(c, slots, LineKind.PRIMARY, wz(z, 6.5, 0.7, 14.0, 3.0), col(0.8 * fade(6.5), 0x8E8577))
-        drawTileLines(c, slots, LineKind.TRUNK, wz(z, 5.0, 0.8, 14.0, 3.4), col(0.85 * fade(4.6), 0x9C7A4C))
-        drawTileLines(c, slots, LineKind.MOTORWAY, wz(z, 4.0, 0.9, 14.0, 4.0), col(0.9 * fade(3.8), 0xB07E3E))
+        if (z >= 11.0) drawTileLines(c, slots, LineKind.RAMP, wz(z, 11.0, 0.6, 14.0, 1.3), rcol(0.4 * fade(11.0), 0x6A6F76))
+        if (z >= 8.0) drawTileLines(c, slots, LineKind.SECONDARY, wz(z, 8.0, 0.7, 14.0, 2.6), rcol(0.75 * fade(8.0), 0x7A7F86))
+        if (z >= 6.5) drawTileLines(c, slots, LineKind.PRIMARY, wz(z, 6.5, 0.7, 14.0, 3.0), rcol(0.8 * fade(6.5), 0x7A766E))
+        drawTileLines(c, slots, LineKind.TRUNK, wz(z, 5.0, 0.8, 14.0, 3.4), rcol(0.85 * fade(4.6), 0x80735F))
+        drawTileLines(c, slots, LineKind.MOTORWAY, wz(z, 4.0, 0.9, 14.0, 4.0), rcol(0.9 * fade(3.8), 0x8C7A5E))
     }
 
     /** Line width in dp, interpolated linearly in zoom between (z0, w0) and (z1, w1). */
@@ -716,8 +721,8 @@ void main(){
 
         const val SPRITE_FS = """#version 300 es
 precision mediump float;
-in vec2 v_uv; uniform sampler2D u_tex; out vec4 o;
-void main(){ o=texture(u_tex, v_uv); }"""
+in vec2 v_uv; uniform sampler2D u_tex; uniform float u_alpha; out vec4 o;
+void main(){ o=texture(u_tex, v_uv)*u_alpha; }"""
 
         const val MAP_VS = """#version 300 es
 layout(location=0) in vec2 a_pos;
