@@ -71,6 +71,7 @@ internal fun CarAccessSection() {
             Status(true, "Squall is set up for your car", "It shows in Android Auto, and updates keep it there.")
             Hint("Not on the car screen? Add it under Customize launcher in Android Auto's settings.")
             OpenAndroidAutoButton()
+            KeepPairedToggle(tick)
             return
         }
         paired -> {
@@ -121,6 +122,7 @@ internal fun CarAccessSection() {
             "• Tap the words Wireless debugging, then \"Pair device with pairing code\".\n" +
             "• Pull down Squall's notification, tap Enter code and type the 6-digit code.\n" +
             "• Tap Install (or Update) on the screen that pops up. Done!") {
+        KeepPairedToggle(tick)
         Button(
             enabled = devOn && wifi && notifOk,
             onClick = { CarAccess.startPairing(ctx) },
@@ -175,4 +177,29 @@ private fun OpenAndroidAutoButton() {
             Toast.makeText(ctx, "Android Auto isn't installed on this phone", Toast.LENGTH_LONG).show()
         }
     }) { Text("Open Android Auto settings", color = Color.White) }
+}
+
+/** Android forgets wireless debugging pairings after 7 days; this keeps them, phone-wide. */
+@Composable
+private fun KeepPairedToggle(tick: Int) {
+    val ctx = LocalContext.current
+    var on by remember { mutableStateOf(CarAccess.keepPaired(ctx)) }
+    val kept = remember(tick, on) { CarAccess.pairingKept(ctx) }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("Keep Squall paired", color = Color.White, fontSize = 14.sp)
+            Text(
+                "Android forgets wireless debugging pairings after 7 days, and you'd have to pair again. This turns that " +
+                    "off for the whole phone, so computers and apps you've paired stay paired too." +
+                    if (on && !kept) " It takes effect once Squall is paired." else "",
+                color = TextDim, fontSize = 11.5.sp,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(
+            checked = on,
+            onCheckedChange = { on = it; CarAccess.setKeepPaired(ctx, it) },
+            colors = SwitchDefaults.colors(checkedTrackColor = Accent),
+        )
+    }
 }

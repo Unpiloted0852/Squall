@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.edit
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.AdbPairingRequiredException
 import io.github.muntashirakon.adb.android.AdbMdns
 import org.bouncycastle.asn1.x500.X500Name
 import org.conscrypt.Conscrypt
@@ -168,18 +169,26 @@ object CarAccess {
      */
     fun install(ctx: Context, apk: File) {
         val cr = ctx.contentResolver
-        val canToggle = ctx.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == PackageManager.PERMISSION_GRANTED
+        val canToggle = canWriteSettings(ctx)
         val wasOn = Settings.Global.getInt(cr, "adb_wifi_enabled", 0) == 1
         if (!wasOn && canToggle) runCatching { Settings.Global.putInt(cr, "adb_wifi_enabled", 1) }
+        var adb: Adb? = null
         try {
-            val adb = Adb.get(ctx)
+            adb = Adb.get(ctx)
             if (!adb.isConnected) {
                 val port = Discovery.await(ctx, AdbMdns.SERVICE_TYPE_TLS_CONNECT, 15_000)
                     ?: throw IllegalStateException("wireless debugging isn't on")
-                if (!adb.connect("127.0.0.1", port)) throw IllegalStateException("wireless debugging refused the connection")
+                val ok = try { adb.connect("127.0.0.1", port) } catch (e: AdbPairingRequiredException) { false }
+                    catch (e: javax.net.ssl.SSLException) { false }
+                if (!ok) {
+                    // Android forgot the pairing (it does after 7 days unless told to keep it).
+                    prefs(ctx).edit { putBoolean("adb_paired", false) }
+                    throw PairingLost()
+                }
             }
             // Lets Squall switch wireless debugging on by itself next time.
             if (!canToggle) shell(adb, "pm grant ${ctx.packageName} android.permission.WRITE_SECURE_SETTINGS")
+            if (keepPaired(ctx)) applyKeepPaired(ctx, adb)
 
             val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.updates", apk)
             val probe = Intent(Intent.ACTION_INSTALL_PACKAGE).setDataAndType(uri, "application/vnd.android.package-archive")
@@ -192,9 +201,67 @@ object CarAccess {
                     "-f 0x10000000 -n ${installer.packageName}/${installer.name}")
             if (out.contains("Error")) throw IllegalStateException(out.trim())
         } finally {
-            if (!wasOn && canToggle) runCatching { Settings.Global.putInt(cr, "adb_wifi_enabled", 0) }
-            runCatching { Adb.get(ctx).disconnect() }
+            if (!wasOn && canToggle) runCatching { switchWirelessOff(ctx, adb) }
+            runCatching { adb?.disconnect() }
         }
+    }
+
+    /** Thrown when wireless debugging no longer knows Squall: the user has to pair again. */
+    class PairingLost : Exception("Android forgot the wireless debugging pairing")
+
+    private fun canWriteSettings(ctx: Context) =
+        ctx.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Turns wireless debugging back off, but only while USB debugging is on. With both off Android stops
+     * adbd, and with it anything other apps run through it. The shell reads the true
+     * value where it can; some phones hide USB debugging's setting from apps.
+     */
+    private fun switchWirelessOff(ctx: Context, adb: Adb?) {
+        val usb = if (adb?.isConnected == true) runCatching { shell(adb, "settings get global adb_enabled").trim() }.getOrNull()
+            else null
+        val usbOn = (usb ?: Settings.Global.getInt(ctx.contentResolver, "adb_enabled", 0).toString()) == "1"
+        if (usbOn) Settings.Global.putInt(ctx.contentResolver, "adb_wifi_enabled", 0)
+        else Log.i(TAG, "leaving wireless debugging on: USB debugging is off, and turning both off would stop adbd")
+    }
+
+    // ------------------------------------------------------------------ keep paired
+
+    private const val TIMEOUT = "adb_allowed_connection_time"
+
+    /** Android forgets wireless debugging pairings 7 days after they're made unless this is on. */
+    fun keepPaired(ctx: Context) = prefs(ctx).getBoolean("keep_paired", true)
+
+    /** True when Android's pairing timeout is off (whoever turned it off). */
+    fun pairingKept(ctx: Context) = Settings.Global.getLong(ctx.contentResolver, TIMEOUT, 604_800_000L) == 0L
+
+    /** Turns the timeout off now if Squall may (it can once paired); otherwise at the next pairing or update. */
+    fun setKeepPaired(ctx: Context, on: Boolean) {
+        prefs(ctx).edit { putBoolean("keep_paired", on) }
+        if (!canWriteSettings(ctx)) return
+        runCatching { if (on) applyKeepPaired(ctx, null) else giveBackTimeout(ctx) }
+            .onFailure { Log.w(TAG, "couldn't change the pairing timeout", it) }
+    }
+
+    /** Timeout off, remembering what it was so turning the option off can put it back. */
+    private fun applyKeepPaired(ctx: Context, adb: Adb?) {
+        val cr = ctx.contentResolver
+        val current = Settings.Global.getString(cr, TIMEOUT)
+        if (current == "0") return
+        prefs(ctx).edit { putString("timeout_before", current ?: "default") }
+        if (canWriteSettings(ctx)) Settings.Global.putLong(cr, TIMEOUT, 0)
+        else if (adb != null) shell(adb, "settings put global $TIMEOUT 0")
+    }
+
+    /** Puts back what Squall found, if Squall was the one that turned it off and it's still off. */
+    private fun giveBackTimeout(ctx: Context) {
+        val before = prefs(ctx).getString("timeout_before", null) ?: return
+        val cr = ctx.contentResolver
+        if (Settings.Global.getString(cr, TIMEOUT) == "0") {
+            if (before == "default") Settings.Global.putLong(cr, TIMEOUT, 604_800_000L)
+            else Settings.Global.putString(cr, TIMEOUT, before)
+        }
+        prefs(ctx).edit { remove("timeout_before") }
     }
 
     /** Runs a shell command and returns its output. libadb reports the end of output as "Stream closed". */

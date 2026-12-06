@@ -15,4 +15,8 @@ object CarAccess {
     fun startPairing(ctx: Context) {}
     fun fixNow(ctx: Context) {}
     fun install(ctx: Context, apk: File) {}
+    fun keepPaired(ctx: Context) = false
+    fun pairingKept(ctx: Context) = false
+    fun setKeepPaired(ctx: Context, on: Boolean) {}
+    class PairingLost : Exception()
 }

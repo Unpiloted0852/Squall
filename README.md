@@ -37,7 +37,7 @@ On a real car, Android Auto only lists apps whose install record names the Play 
 3. Tap **Start**. Turn on **Wireless debugging**, open it, and tap **Pair device with pairing code**.
 4. Type the 6-digit code into Squall's notification, then tap **Update** on the screen that pops up.
 
-After that, Squall installs its own updates the same way, so it stays on the car screen. It switches Wireless debugging on only for the moment it needs it. If an update was installed some other way, **Fix car access** in the same place puts it back. The connection is made with [libadb-android](https://github.com/MuntashirAkon/libadb-android) and only ever goes to your own phone.
+After that, Squall installs its own updates the same way, so it stays on the car screen. It switches Wireless debugging on only for the moment it needs it, and back off only while USB debugging is on (turning both off would stop other apps that use debugging). **Keep Squall paired** (on by default) turns off Android's 7-day limit on debugging pairings for the whole phone; without it you'd pair again every week. If an update was installed some other way, **Fix car access** in the same place puts it back. The connection is made with [libadb-android](https://github.com/MuntashirAkon/libadb-android) and only ever goes to your own phone.
 
 Data: NOAA NEXRAD, MRMS and GOES (via the NOAA Open Data program), National Weather Service, Deutscher Wetterdienst, Finnish Meteorological Institute, SMHI, Danish Meteorological Institute, Czech Hydrometeorological Institute, EUMETNET OPERA, Environment and Climate Change Canada, Natural Earth, US Census Bureau, OpenStreetMap contributors (tiles by OpenFreeMap).
 

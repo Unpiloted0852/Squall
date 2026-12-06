@@ -104,18 +104,20 @@ object Updater {
                 CarAccess.install(ctx, apk)
             } catch (e: Exception) {
                 Log.w(TAG, "install through wireless debugging failed", e)
-                main.post { if (!a.isFinishing) askInstallAnyway(a, apk) }
+                main.post { if (!a.isFinishing) askInstallAnyway(a, apk, pairingLost = e is CarAccess.PairingLost) }
             }
         }.start()
     }
 
     /** Wireless debugging couldn't be reached (no Wi-Fi, usually): the user picks what to do. */
-    private fun askInstallAnyway(a: Activity, apk: File) {
+    private fun askInstallAnyway(a: Activity, apk: File, pairingLost: Boolean) {
         AlertDialog.Builder(a)
             .setTitle("Install without car access?")
             .setMessage(
-                "To keep Squall on your car screen, updates install through wireless debugging, which needs Wi-Fi. " +
-                    "Connect to Wi-Fi and tap Update again, or install now and tap \"Fix car access\" in Settings later."
+                if (pairingLost) "Android has forgotten Squall's wireless debugging pairing, so this update can't keep Squall " +
+                    "on your car screen. Pair again in Layers → Android Auto and tap Update again, or install now and fix it later."
+                else "To keep Squall on your car screen, updates install through wireless debugging, which needs Wi-Fi. " +
+                    "Connect to Wi-Fi and tap Update again, or install now and tap \"Fix car access\" in Layers → Android Auto later."
             )
             .setPositiveButton("Install now") { _, _ ->
                 if (a.packageManager.canRequestPackageInstalls()) Thread { installWithSession(a.applicationContext, apk) }.start()
