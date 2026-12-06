@@ -166,7 +166,7 @@ class LightningFeed {
         while (t < now + 3_600_000L) { hours += hourPrefix(minOf(t, now)); t += 3_600_000L }
         for (h in hours) {
             val edge = h + "OR_GLM-L2-LCFA_${sat}_s" + synchronized(stampFmt) { stampFmt.format(since) }
-            val after = maxOf(edge, lastKey[bucket]?.takeIf { it.startsWith(h) } ?: "")
+            val after = maxOf(edge, lastKey["$bucket|$h"] ?: "")
             keys += Net.s3List(bucket, h, startAfter = after)
         }
         val want = synchronized(done) { keys.filter { it !in done } }.sortedDescending()
@@ -184,9 +184,14 @@ class LightningFeed {
                 }
             }
         }.awaitAll().flatten().also {
-            // Only skip ahead in listings once everything before this point is in hand.
+            // Only skip ahead in an hour's listing once everything up to that point is in hand,
+            // so past hours of the loop history aren't listed again on every poll.
             synchronized(done) {
-                if (want.all { it in done } && want.isNotEmpty()) lastKey[bucket] = maxOf(lastKey[bucket] ?: "", want.first())
+                for (h in hours) {
+                    val inHour = want.filter { it.startsWith(h) }
+                    if (inHour.isNotEmpty() && inHour.all { it in done }) lastKey["$bucket|$h"] = maxOf(lastKey["$bucket|$h"] ?: "", inHour.first())
+                }
+                if (lastKey.size > 64) lastKey.keys.removeAll { k -> hours.none { k.endsWith("|$it") } }
                 if (done.size > 2000) done.removeAll { (Glm.startTimeMs(it) ?: 0) < since }
             }
         }.filter { f ->

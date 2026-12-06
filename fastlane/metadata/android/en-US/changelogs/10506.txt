@@ -1,0 +1,4 @@
+- Lightning for the whole loop loads in the background, so scrubbing back in time shows strikes right away
+- Better layout in landscape
+- Timeline times are marked "Z" when the clock is set to UTC
+- New defaults: 20 loop frames, fast loop speed, urban areas off

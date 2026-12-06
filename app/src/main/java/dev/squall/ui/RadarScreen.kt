@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -101,7 +102,9 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
     }
     BackHandler(fullscreen) { fullscreen = false }
 
-    Box(Modifier.fillMaxSize().background(if (vm.layers.oled) Color.Black else Color(0xFF0B0F14))) {
+    // Measured, not read from the configuration: this activity handles rotation itself.
+    var rootSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    Box(Modifier.fillMaxSize().onSizeChanged { rootSize = it }.background(if (vm.layers.oled) Color.Black else Color(0xFF0B0F14))) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -210,18 +213,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             }
         }
 
-        Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
-            if (!fullscreen) {
-            StatusBar(vm, frame, onSite = { sheet = Sheet.SITES }, onProduct = { sheet = Sheet.PRODUCTS })
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.Top) {
-                Column(Modifier.weight(1f)) {
-                    LightningChip(vm)
-                    cam?.let { c -> if (vm.layers.lightning && !dev.squall.data.Glm.covers(c.lat, c.lon)) NoLightningChip() }
-                    vm.error?.let { ErrorChip(it) { vm.refresh() } }
-                }
-            }
-            }
+        @Composable fun ToolCards() {
             val point = if (tool == Tool.INSPECT && cam != null) Offset(cam.width / 2f, cam.height / 2f) else inspect
             AnimatedVisibility(tool != Tool.MEASURE && point != null && cam != null, enter = fadeIn(), exit = fadeOut()) {
                 if (point != null && cam != null) InspectorCard(vm, frame, cam, point) { inspect = null; tool = Tool.NONE }
@@ -230,12 +222,8 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                 if (cam != null) MeasureCard(measureFrom, cam, frame, vm.site) { tool = Tool.NONE }
             }
         }
-
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
-                val credit = vm.site?.takeIf { it.international }?.let { " · Radar: ${it.network.credit}" } ?: ""
-                Text("© OpenStreetMap$credit", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.weight(1f).padding(start = 2.dp))
-                if (!fullscreen) Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        @Composable fun MapButtons() {
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val mode = vm.layers.siteMode
                 RoundButton(
                     when (mode) { 2 -> Icons.Default.CellTower; 1 -> Icons.Default.Adjust; else -> Icons.Default.VisibilityOff },
@@ -263,8 +251,9 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                         vm.setFollowing(true)
                     }
                 }
-                }
             }
+        }
+        @Composable fun BottomPanels() {
             if (!fullscreen) {
             Spacer(Modifier.height(8.dp))
             if (vm.displayFrames.size > 1) { Timeline(vm); Spacer(Modifier.height(6.dp)) }
@@ -273,6 +262,45 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             Toolbar(vm, onSites = { sheet = Sheet.SITES }, onProducts = { sheet = Sheet.PRODUCTS }, onLayers = { sheet = Sheet.LAYERS }) {
                 vm.site?.let { vm.setFollowing(false); mapView?.setCamera(it.lat, it.lon, 6.3, true) }
             }
+            }
+        }
+
+        // Landscape: a column of panels at portrait width on the left, the round buttons bottom right,
+        // the inspector top right, so the map keeps the middle of the screen.
+        val landscape = rootSize.width > rootSize.height
+        val panelMod = if (landscape) Modifier.widthIn(max = 420.dp) else Modifier.fillMaxWidth()
+        val sideInsets = Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+
+        Column(Modifier.then(sideInsets).then(panelMod).statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
+            if (!fullscreen) {
+            StatusBar(vm, frame, onSite = { sheet = Sheet.SITES }, onProduct = { sheet = Sheet.PRODUCTS })
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    LightningChip(vm)
+                    cam?.let { c -> if (vm.layers.lightning && !dev.squall.data.Glm.covers(c.lat, c.lon)) NoLightningChip() }
+                    vm.error?.let { ErrorChip(it) { vm.refresh() } }
+                }
+            }
+            }
+            if (!landscape) ToolCards()
+        }
+        if (landscape) Column(Modifier.align(Alignment.TopEnd).then(sideInsets).widthIn(max = 400.dp).statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp)) { ToolCards() }
+
+        val credit = vm.site?.takeIf { it.international }?.let { " · Radar: ${it.network.credit}" } ?: ""
+        if (landscape) {
+            Column(Modifier.align(Alignment.BottomStart).then(sideInsets).then(panelMod).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                Text("© OpenStreetMap$credit", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.padding(start = 2.dp))
+                BottomPanels()
+            }
+            if (!fullscreen) Column(Modifier.align(Alignment.BottomEnd).then(sideInsets).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) { MapButtons() }
+        } else {
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
+                    Text("© OpenStreetMap$credit", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.weight(1f).padding(start = 2.dp))
+                    if (!fullscreen) MapButtons()
+                }
+                BottomPanels()
             }
         }
 

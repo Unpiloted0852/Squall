@@ -68,8 +68,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** Vector-tile basemap; [tilesVersion] bumps as tiles arrive so labels recompose. */
     val tiles = dev.squall.map.TileManager(app)
     var tilesVersion by mutableStateOf(0)
-    var loopCount by mutableStateOf(prefs.getInt("loopCount", 10)); private set
-    var loopSpeed by mutableStateOf(prefs.getInt("loopSpeed", 2)) // 1..4
+    var loopCount by mutableStateOf(prefs.getInt("loopCount", 20)); private set
+    var loopSpeed by mutableStateOf(prefs.getInt("loopSpeed", 3)) // 1..4
 
     /** Background alerts for warnings at the phone's location. */
     var alertWatch by mutableStateOf(prefs.getBoolean(WarningService.PREF, false))
@@ -284,6 +284,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     }.awaitAll().filterNotNull()
                     frames = (older + newest).sortedBy { it.timeMs }
                     loading = false
+                    ensureHistory() // lightning for the whole loop, ready before the user scrubs
                 } else startLive(s, p)
                 var last: FrameRef? = frames.lastOrNull()?.let { FrameRef(it.key, it.timeMs) }
                 while (isActive) {
@@ -497,12 +498,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Extra lightning history so strikes can be shown at a past frame's time. Fetched only
-     * once the user scrubs or plays the loop, and kept for 10 minutes after that.
+     * Extra lightning history so strikes can be shown at a past frame's time. Preloaded for the
+     * whole loop whenever the live sweep setting allows the data (always, or on Wi-Fi); otherwise
+     * fetched once the user scrubs or plays the loop, and kept for 10 minutes after that.
      */
     private fun historyMs(): Long {
         val nowMs = System.currentTimeMillis()
-        if (!playing && nowMs - lastScrubAt > 10 * 60_000) return 0L
+        if (!liveAllowed() && !playing && nowMs - lastScrubAt > 10 * 60_000) return 0L
         val oldest = frames.firstOrNull()?.timeMs ?: return 0L
         // GOES lightning runs about 1 MB a minute on a stormy day: on mobile data, go back 30 min at most.
         val cm = getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java)

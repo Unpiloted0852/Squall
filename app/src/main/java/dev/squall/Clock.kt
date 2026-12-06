@@ -67,7 +67,12 @@ object Clock {
         val z = zoneId()
         val t = if (use24) (if (seconds) "HH:mm:ss" else "HH:mm") else (if (seconds) "h:mm:ss a" else "h:mm a")
         val s = DateTimeFormatter.ofPattern(datePart + t, Locale.US).withZone(z).format(Instant.ofEpochMilli(ms))
-        return if (withZone) s + suffix(ms, z) else s
+        return when {
+            withZone -> s + suffix(ms, z)
+            // Even where space is tight, mark UTC so it can't be mistaken for local time.
+            zone == Zone.UTC -> s + if (use24) "Z" else " Z"
+            else -> s
+        }
     }
 
     /** "11:04 PM", "23:04", "05:04Z" or "11:04 PM CST". [withZone] = false leaves off the zone for tight spots. */

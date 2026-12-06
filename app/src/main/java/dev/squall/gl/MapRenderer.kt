@@ -31,7 +31,7 @@ data class Layers(
     val roadOpacity: Float = 0.5f,
     val water: Boolean = true,
     val parks: Boolean = false,
-    val urban: Boolean = true,
+    val urban: Boolean = false,
     val airports: Boolean = true,
     val rail: Boolean = false,
     val buildings: Boolean = false,
