@@ -14,6 +14,9 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import org.json.JSONObject
 import java.io.File
@@ -31,6 +34,20 @@ object Updater {
     private val main = Handler(Looper.getMainLooper())
 
     data class Release(val version: String, val notes: String, val apkUrl: String, val apkSize: Long)
+
+    /** What an update in progress is doing, for the progress card on the radar screen. */
+    sealed interface Progress {
+        val version: String
+        /** [total] is 0 when the size isn't known; [attempt] counts retries after a dropped connection. */
+        data class Downloading(override val version: String, val done: Long, val total: Long, val attempt: Int = 1) : Progress
+        data class Opening(override val version: String) : Progress
+    }
+
+    /** The update in progress, or null. Only changed on the main thread. */
+    var progress by mutableStateOf<Progress?>(null)
+        private set
+
+    private fun setProgress(p: Progress?) = main.post { progress = p }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("squall", Context.MODE_PRIVATE)
 
@@ -84,6 +101,7 @@ object Updater {
     }
 
     private fun startInstall(a: Activity, r: Release) {
+        if (progress != null) return
         val viaAdb = CarAccess.SUPPORTED && CarAccess.paired(a)
         if (!viaAdb && !a.packageManager.canRequestPackageInstalls()) {
             Toast.makeText(a, "Allow Squall to install updates, then tap Update again", Toast.LENGTH_LONG).show()
@@ -91,20 +109,28 @@ object Updater {
             prefs(a).edit { putLong("update_last_check", 0) }
             return
         }
-        Toast.makeText(a, "Downloading v${r.version}…", Toast.LENGTH_SHORT).show()
+        progress = Progress.Downloading(r.version, 0, r.apkSize)
         val ctx = a.applicationContext
         Thread {
             val apk = try { download(ctx, r) } catch (e: Exception) {
-                main.post { Toast.makeText(ctx, "Update failed: ${e.message ?: "unknown error"}", Toast.LENGTH_LONG).show() }
+                main.post {
+                    progress = null
+                    Toast.makeText(ctx, "Update failed: ${e.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
+                }
                 return@Thread
             }
-            if (!viaAdb) { installWithSession(ctx, apk); return@Thread }
+            setProgress(Progress.Opening(r.version))
+            if (!viaAdb) { installWithSession(ctx, apk); setProgress(null); return@Thread }
             // Through wireless debugging, so Android Auto keeps listing Squall on the car screen.
             try {
                 CarAccess.install(ctx, apk)
+                setProgress(null)
             } catch (e: Exception) {
                 Log.w(TAG, "install through wireless debugging failed", e)
-                main.post { if (!a.isFinishing) askInstallAnyway(a, apk, pairingLost = e is CarAccess.PairingLost) }
+                main.post {
+                    progress = null
+                    if (!a.isFinishing) askInstallAnyway(a, apk, pairingLost = e is CarAccess.PairingLost)
+                }
             }
         }.start()
     }
@@ -140,7 +166,23 @@ object Updater {
                 conn.connectTimeout = 15_000; conn.readTimeout = 30_000
                 val got = try {
                     if (conn.responseCode != 200) throw IOException("server answered ${conn.responseCode}")
-                    conn.inputStream.use { input -> file.outputStream().use { input.copyTo(it, 64 * 1024) } }
+                    val total = conn.contentLengthLong.takeIf { it > 0 } ?: r.apkSize
+                    var done = 0L; var shown = 0L
+                    setProgress(Progress.Downloading(r.version, 0, total, attempt))
+                    conn.inputStream.use { input ->
+                        file.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n); done += n
+                                val now = System.currentTimeMillis()
+                                if (now - shown > 100) { shown = now; setProgress(Progress.Downloading(r.version, done, total, attempt)) }
+                            }
+                        }
+                    }
+                    setProgress(Progress.Downloading(r.version, done, total, attempt))
+                    done
                 } finally { conn.disconnect() }
                 if (r.apkSize > 0 && got < r.apkSize) throw IOException("download incomplete ($got of ${r.apkSize} bytes)")
                 return file

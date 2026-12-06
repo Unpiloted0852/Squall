@@ -1,5 +1,7 @@
 package dev.squall
 
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
@@ -52,7 +54,13 @@ class MainActivity : ComponentActivity() {
         vm.onFollow = { startLocation() }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Color(0xFF0B0F14), surface = Color(0xFF10151C))) {
-                RadarScreen(vm, onLocate = { ensureLocation() })
+                androidx.compose.foundation.layout.Box {
+                    RadarScreen(vm, onLocate = { ensureLocation() })
+                    dev.squall.ui.UpdateProgressCard(
+                        androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopCenter)
+                            .padding(top = 152.dp),
+                    )
+                }
             }
         }
         ensureLocation()
