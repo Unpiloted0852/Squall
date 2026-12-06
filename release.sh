@@ -11,9 +11,10 @@ NOTES="${2:-}"
 grep -q '^SQUALL_STORE_FILE=' ~/.gradle/gradle.properties || { echo "release key not configured"; exit 1; }
 [[ -z "$(git status --porcelain)" ]] || { echo "commit or stash changes first"; exit 1; }
 
-echo "VERSION_NAME=$VERSION" > version.properties
-./gradlew -q clean assembleRelease
-APK="app/build/outputs/apk/release/app-release.apk"
+IFS=. read -r MAJ MIN PAT <<< "$VERSION"
+printf 'VERSION_NAME=%s\nVERSION_CODE=%d\n' "$VERSION" $((MAJ * 10000 + MIN * 100 + PAT)) > version.properties
+./gradlew -q clean assembleGithubRelease
+APK="app/build/outputs/apk/github/release/app-github-release.apk"
 OUT="app/build/Squall-v$VERSION.apk"
 cp "$APK" "$OUT"
 

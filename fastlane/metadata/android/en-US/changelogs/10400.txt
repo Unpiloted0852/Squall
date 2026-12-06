@@ -1,0 +1,5 @@
+- 148 European radars from DWD, FMI, SMHI, DMI, CHMI and EUMETNET OPERA
+- World base map, with extra detail across Europe
+- The location button switches to the nearest radar
+- Range circle around the selected radar
+- Long-press a radar for site details, NWS status and free text messages

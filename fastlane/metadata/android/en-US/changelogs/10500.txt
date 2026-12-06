@@ -1,0 +1,3 @@
+- Canadian radars from Environment and Climate Change Canada
+- The map wraps around east and west
+- The high Arctic islands and Iceland are filled in on the base map

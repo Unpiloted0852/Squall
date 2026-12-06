@@ -1,0 +1,16 @@
+<p>Squall is a fast, full-resolution weather radar with live lightning.</p>
+
+<ul>
+<li>NEXRAD radar at full resolution, with a live sweep a few seconds behind the radar</li>
+<li>Reflectivity, velocity, dual-pol, VIL and echo tops at every tilt</li>
+<li>Canadian radars, and European radars from more than 20 countries, including Germany, France, the Netherlands, Spain, Poland and the Nordic countries</li>
+<li>Live lightning from the GOES Geostationary Lightning Mapper, with real-time thunder fronts</li>
+<li>NWS warning polygons, with optional alerts for warnings at your location</li>
+<li>Loops, a point inspector and a distance tool</li>
+<li>Follow-me mode and full screen</li>
+<li>Long-press a radar for site details, live NWS status and free text messages</li>
+</ul>
+
+<p>No accounts, no ads and no tracking. All data comes straight from open public sources: NOAA NEXRAD and GOES (via the NOAA Open Data program), the National Weather Service, Deutscher Wetterdienst, the Finnish Meteorological Institute, SMHI, the Danish Meteorological Institute, the Czech Hydrometeorological Institute, EUMETNET OPERA, Environment and Climate Change Canada, Natural Earth, the US Census Bureau and OpenStreetMap contributors (tiles by OpenFreeMap).</p>
+
+<p>Not for navigation or life-safety decisions. Follow official warnings.</p>

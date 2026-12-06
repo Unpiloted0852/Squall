@@ -8,10 +8,11 @@ plugins {
 }
 
 // Single source of truth for the version; release.sh bumps it.
-val appVersion: String = Properties().apply {
-    rootProject.file("version.properties").inputStream().use { load(it) }
-}.getProperty("VERSION_NAME")
-val appVersionCode: Int = appVersion.split(".").map { it.toInt() }.let { (a, b, c) -> a * 10000 + b * 100 + c }
+// Both live in version.properties so F-Droid can read them without running Gradle.
+val versionProps = Properties().apply { rootProject.file("version.properties").inputStream().use { load(it) } }
+val appVersion: String = versionProps.getProperty("VERSION_NAME")
+val appVersionCode: Int = versionProps.getProperty("VERSION_CODE")?.toInt()
+    ?: appVersion.split(".").map { it.toInt() }.let { (a, b, c) -> a * 10000 + b * 100 + c }
 
 android {
     namespace = "dev.squall"
@@ -25,7 +26,21 @@ android {
         versionName = appVersion
         buildConfigField("String", "UPDATE_REPO", "\"Unpiloted0852/Squall\"")
         buildConfigField("String", "DONATE_URL", "\"https://ko-fi.com/unpiloted0852\"")
-        buildConfigField("boolean", "UPDATES_ENABLED", "true")
+    }
+
+    // github: the build on GitHub Releases, which updates itself from there.
+    // fdroid: no self-updater and no install permission; F-Droid handles updates.
+    flavorDimensions += "store"
+    productFlavors {
+        create("github") {
+            dimension = "store"
+            isDefault = true
+            buildConfigField("boolean", "UPDATES_ENABLED", "true")
+        }
+        create("fdroid") {
+            dimension = "store"
+            buildConfigField("boolean", "UPDATES_ENABLED", "false")
+        }
     }
 
     // Release key lives outside the repo (see ~/.gradle/gradle.properties). Every release must be
