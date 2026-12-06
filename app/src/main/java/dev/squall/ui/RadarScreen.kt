@@ -288,6 +288,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             Toolbar(vm, onSites = { sheet = Sheet.SITES }, onProducts = { sheet = Sheet.PRODUCTS }, onLayers = { sheet = Sheet.LAYERS }) {
                 vm.site?.let { vm.setFollowing(false); mapView?.setCamera(it.lat, it.lon, 6.3, true) }
             }
+            LocalRadarChip(vm, cam) { s -> vm.selectSite(s) }
             }
         }
 
@@ -303,8 +304,9 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
-                    LightningChip(vm)
-                    cam?.let { c -> if (vm.layers.lightning && !dev.squall.data.Glm.covers(c.lat, c.lon)) NoLightningChip() }
+                    // Outside the lightning mappers' view the flash count means nothing; just say so.
+                    val lightningHere = cam?.let { dev.squall.data.Glm.covers(it.lat, it.lon) } ?: true
+                    if (lightningHere) LightningChip(vm) else if (vm.layers.lightning) NoLightningChip()
                     vm.error?.let { ErrorChip(it) { vm.refresh() } }
                 }
             }
@@ -316,14 +318,12 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
         val credit = vm.site?.takeIf { it.international }?.let { " · Radar: ${it.network.credit}" } ?: ""
         if (landscape) {
             Column(Modifier.align(Alignment.BottomStart).then(sideInsets).then(panelMod).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
-                if (!fullscreen) LocalRadarChip(vm, cam) { s -> vm.selectSite(s) }
                 Text("© OpenStreetMap$credit", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.padding(start = 2.dp))
                 BottomPanels()
             }
             if (!fullscreen) Column(Modifier.align(Alignment.BottomEnd).then(sideInsets).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) { MapButtons() }
         } else {
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
-                if (!fullscreen) LocalRadarChip(vm, cam) { s -> vm.selectSite(s) }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
                     Text("© OpenStreetMap$credit", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.weight(1f).padding(start = 2.dp))
                     if (!fullscreen) MapButtons()
@@ -421,7 +421,7 @@ private fun LocalRadarChip(vm: AppModel, cam: dev.squall.map.Cam?, onSwitch: (de
     LaunchedEffect(s?.icao) { if (s == null) dismissed = null }
     AnimatedVisibility(s != null && s.icao != dismissed, enter = fadeIn(), exit = fadeOut()) {
         val site = s ?: return@AnimatedVisibility
-        Box(Modifier.fillMaxWidth().padding(bottom = 6.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
             Row(
                 Modifier.clip(RoundedCornerShape(16.dp)).background(Panel).border(1.dp, PanelLine, RoundedCornerShape(16.dp))
                     .clickable { onSwitch(site) }.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
