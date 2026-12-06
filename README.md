@@ -6,6 +6,17 @@ Weather radar and live lightning for Android.
 
 ☕ [Buy me a coffee on Ko-fi](https://ko-fi.com/unpiloted0852)
 
+<p>
+  <img src="docs/screenshots/reflectivity.jpg" width="32%" alt="Reflectivity from a single radar, with warning polygons">
+  <img src="docs/screenshots/velocity.jpg" width="32%" alt="Velocity from the same radar">
+  <img src="docs/screenshots/us-composite.jpg" width="32%" alt="US composite of all radars with warnings">
+</p>
+<p>
+  <img src="docs/screenshots/europe.jpg" width="32%" alt="European composite">
+  <img src="docs/screenshots/scotland.jpg" width="32%" alt="European composite zoomed in on Scotland">
+  <img src="docs/screenshots/local-radar.jpg" width="32%" alt="Zoomed-in composite offering to switch to the local radar">
+</p>
+
 - NEXRAD radar at full resolution, with a live sweep a few seconds behind the radar
 - Reflectivity, velocity, dual-pol, VIL and echo tops at every tilt
 - Canadian radars, and European radars from more than 20 countries, including Germany, France, the Netherlands, Spain, Poland and the Nordic countries
