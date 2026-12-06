@@ -99,7 +99,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
     private val gpuTiles = object : LinkedHashMap<TileId, GpuTile>(64, 0.75f, true) {}
     private var gpuTileSrc = HashMap<TileId, TileData>()
 
-    private var mapProg = 0; private var radarProg = 0; private var pointProg = 0; private var thunderProg = 0
+    private var mapProg = 0; private var radarProg = 0; private var gridProg = 0; private var pointProg = 0; private var thunderProg = 0
     private var quadVbo = 0
     private var maxLine = 1f
 
@@ -122,6 +122,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         mapProg = program(MAP_VS, SOLID_FS)
         radarProg = program(RADAR_VS, RADAR_FS)
+        gridProg = program(GRID_VS, GRID_FS)
         pointProg = program(POINT_VS, POINT_FS)
         thunderProg = program(THUNDER_VS, THUNDER_FS)
         tileProg = program(TILE_VS, TILE_FS)
@@ -534,6 +535,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
     }
 
     private fun drawRadar(f: RadarFrame, c: Cam, opacity: Float) {
+        if (f.grid != null) return drawGrid(f, f.grid, c, opacity)
         val g = upload(f)
         val sx = Merc.x(f.lon); val sy = Merc.y(f.lat)
         val rk = f.maxRangeKm * 1.03
@@ -562,6 +564,37 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         glUniform1i(glGetUniformLocation(p, "u_data"), 0)
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g.idx)
         glUniform1i(glGetUniformLocation(p, "u_idx"), 1)
+        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g.pal)
+        glUniform1i(glGetUniformLocation(p, "u_pal"), 2)
+        glActiveTexture(GL_TEXTURE0)
+        glBindBuffer(GL_ARRAY_BUFFER, radarQuad)
+        glBufferData(GL_ARRAY_BUFFER, q.size * 4, fb(q), GL_DYNAMIC_DRAW)
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, 0)
+        glDrawArrays(GL_TRIANGLES, 0, 6)
+    }
+
+    /** A latitude/longitude grid (the multi-radar composite): one quad, looked up per pixel. */
+    private fun drawGrid(f: RadarFrame, geo: dev.squall.data.GridGeo, c: Cam, opacity: Float) {
+        val g = upload(f)
+        // Corners of the grid's cells, in world units relative to its north-west corner.
+        val west = geo.lon0 - geo.dLon / 2; val east = west + geo.dLon * f.nBins
+        val north = geo.lat0 + geo.dLat / 2; val south = north - geo.dLat * f.nRadials
+        val ox = Merc.x(west); val oy = Merc.y(north)
+        val x1 = (Merc.x(east) - ox).toFloat(); val y1 = (Merc.y(south) - oy).toFloat()
+        val q = floatArrayOf(0f, 0f, x1, 0f, x1, y1, 0f, 0f, x1, y1, 0f, y1)
+        glUseProgram(gridProg)
+        val p = gridProg
+        glUniform2f(glGetUniformLocation(p, "u_originRel"), (ox - c.cx).toFloat(), (oy - c.cy).toFloat())
+        glUniform1f(glGetUniformLocation(p, "u_scale"), c.scale.toFloat())
+        glUniform2f(glGetUniformLocation(p, "u_half"), w / 2f, h / 2f)
+        glUniform1f(glGetUniformLocation(p, "u_ang"), ang)
+        glUniform2f(glGetUniformLocation(p, "u_origin"), ox.toFloat(), oy.toFloat())
+        glUniform4f(glGetUniformLocation(p, "u_geo"), west.toFloat(), north.toFloat(), geo.dLon.toFloat(), geo.dLat.toFloat())
+        glUniform2i(glGetUniformLocation(p, "u_size"), f.nBins, f.nRadials)
+        glUniform1f(glGetUniformLocation(p, "u_opacity"), opacity)
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g.data)
+        glUniform1i(glGetUniformLocation(p, "u_data"), 0)
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g.pal)
         glUniform1i(glGetUniformLocation(p, "u_pal"), 2)
         glActiveTexture(GL_TEXTURE0)
@@ -845,6 +878,35 @@ void main(){
   uint row=texelFetch(u_idx, ivec2(ai,0), 0).r;
   if(row==65535u) discard;
   uint code=texelFetch(u_data, ivec2(bin,int(row)), 0).r;
+  vec4 c=texelFetch(u_pal, ivec2(int(code),0), 0);
+  if(c.a<0.01) discard;
+  o=vec4(c.rgb, c.a*u_opacity);
+}"""
+
+        const val GRID_VS = """#version 300 es
+layout(location=0) in vec2 a_pos;
+uniform vec2 u_originRel; uniform float u_scale; uniform vec2 u_half;
+uniform float u_ang;
+vec2 rot(vec2 p){ float c=cos(u_ang), s=sin(u_ang); return vec2(c*p.x-s*p.y, s*p.x+c*p.y); }
+out vec2 v_rel;
+void main(){ v_rel=a_pos; vec2 p=rot((a_pos+u_originRel)*u_scale); gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0); }"""
+
+        const val GRID_FS = """#version 300 es
+precision highp float; precision highp int;
+precision highp usampler2D; precision mediump sampler2D;
+in vec2 v_rel;
+uniform vec2 u_origin; uniform vec4 u_geo; uniform ivec2 u_size; uniform float u_opacity;
+uniform usampler2D u_data; uniform sampler2D u_pal;
+out vec4 o;
+const float PI=3.14159265358979;
+void main(){
+  // World position back to degrees, then to a grid cell (u_geo: west, north, dLon, dLat).
+  float lon=u_geo.x+v_rel.x*360.0;
+  float lat=degrees(atan(sinh(PI*(1.0-2.0*(u_origin.y+v_rel.y)))));
+  int col=int(floor((lon-u_geo.x)/u_geo.z));
+  int row=int(floor((u_geo.y-lat)/u_geo.w));
+  if(col<0||row<0||col>=u_size.x||row>=u_size.y) discard;
+  uint code=texelFetch(u_data, ivec2(col,row), 0).r;
   vec4 c=texelFetch(u_pal, ivec2(int(code),0), 0);
   if(c.a<0.01) discard;
   o=vec4(c.rgb, c.a*u_opacity);

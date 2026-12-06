@@ -32,8 +32,22 @@ class RadarFrame(
     val folded: BooleanArray,
     /** ARGB colour per data level. */
     val palette: IntArray,
+    /**
+     * Set for a latitude/longitude grid (a multi-radar composite) instead of a sweep: then
+     * [data] holds [nRadials] rows (north to south) of [nBins] columns (west to east).
+     */
+    val grid: GridGeo? = null,
 ) {
     val maxRangeKm get() = firstKm + nBins * binKm
+
+    /** Data level of a grid frame at a place, or -1 outside it. */
+    fun levelAtLatLon(lat: Double, lon: Double): Int {
+        val g = grid ?: return -1
+        val col = Math.floor((lon - g.lon0) / g.dLon + 0.5).toInt()
+        val row = Math.floor((g.lat0 - lat) / g.dLat + 0.5).toInt()
+        if (col !in 0 until nBins || row !in 0 until nRadials) return -1
+        return data[row * nBins + col].toInt() and 0xFF
+    }
 
     /** Data level at slant range [km] and azimuth [deg], or -1 outside the sweep. */
     fun levelAt(rangeKm: Double, azDeg: Double): Int {

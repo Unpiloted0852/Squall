@@ -32,6 +32,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -167,7 +168,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             mv.renderer.flashes = vm.flashBuf
             mv.renderer.flashTimeMs = vm.viewTimeMs
             mv.renderer.alerts = vm.alertShapes
-            mv.renderer.ringCenter = vm.site?.let { it.lat to it.lon }
+            mv.renderer.ringCenter = vm.site?.takeIf { !vm.composite }?.let { it.lat to it.lon }
             mv.renderer.ringStepKm = 50.0 / dev.squall.Units.dist.perKm
             // The edge of the data actually received for this radar, product and tilt.
             mv.renderer.rangeCircle = frame?.takeIf { vm.layers.siteMode > 0 && it.maxRangeKm > 0 }?.let { Triple(it.lat, it.lon, it.maxRangeKm.toDouble()) }
@@ -195,6 +196,10 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             followCentred = true
         }
         LaunchedEffect(Unit) { snapshotFlow { vm.cam }.collect { c -> if (c != null) vm.saveCamera(c) } }
+        // The composite unpacks the part of the mosaic around the view; follow the view once it settles.
+        LaunchedEffect(vm.composite) {
+            if (vm.composite) snapshotFlow { vm.cam }.collectLatest { c -> if (c != null) { delay(350); vm.compositeView(c) } }
+        }
 
         val cam = vm.cam
         if (cam != null) {
@@ -370,15 +375,15 @@ private fun StatusBar(vm: AppModel, frame: RadarFrame?, onSite: () -> Unit, onPr
         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.clickable(onClick = onSite).padding(end = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(site?.icao ?: "—", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
+                    Text(if (vm.composite) "US" else site?.icao ?: "—", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
                     Icon(Icons.Default.ArrowDropDown, null, tint = TextDim, modifier = Modifier.size(18.dp))
                 }
-                Text(site?.label ?: "", color = TextDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 130.dp))
+                Text(if (vm.composite) "All radars" else site?.label ?: "", color = TextDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 130.dp))
             }
             Box(Modifier.width(1.dp).height(30.dp).background(PanelLine))
             Column(Modifier.weight(1f).clickable(onClick = onProduct).padding(start = 10.dp)) {
                 val tiltTxt = if (vm.product.tilted) frame?.let { " %.1f°".format(it.elevation) } ?: "" else ""
-                Text(vm.product.name + tiltTxt, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (vm.composite) "Composite reflectivity" else vm.product.name + tiltTxt, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (frame != null) {
                     val age = vm.now - frame.timeMs
                     val col = when { age < 6 * 60_000 -> Color(0xFF3DDC84); age < 12 * 60_000 -> Color(0xFFFFC53D); else -> Color(0xFFFF5C5C) }
@@ -473,7 +478,7 @@ private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset,
                 val gr = Earth.distanceKm(frame.lat, frame.lon, lat, lon)
                 val az = Earth.bearingDeg(frame.lat, frame.lon, lat, lon)
                 val slant = gr / kotlin.math.cos(Math.toRadians(frame.elevation.toDouble()))
-                val lvl = frame.levelAt(slant, az)
+                val lvl = if (frame.grid != null) frame.levelAtLatLon(lat, lon) else frame.levelAt(slant, az)
                 val value = when {
                     lvl < 0 -> "Out of range"
                     frame.folded[lvl] -> "Range folded"
@@ -487,7 +492,7 @@ private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset,
                     Text(value, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     val beamFt = Earth.beamHeightKm(slant, frame.elevation.toDouble()) * 3280.84 + frame.heightFt
                     val where = "%s %s of %s (%03.0f°)".format(dev.squall.Units.dist(gr), compass(az), vm.site?.icao ?: "", az)
-                    val sub = if (frame.product.tilted) "$where · beam ${dev.squall.Units.height(beamFt)} MSL" else where
+                    val sub = if (frame.grid != null) "Composite of all US radars" else if (frame.product.tilted) "$where · beam ${dev.squall.Units.height(beamFt)} MSL" else where
                     Text(sub, color = TextDim, fontSize = 11.5.sp)
                 }
             } else Text("No radar data", color = Color.White, modifier = Modifier.weight(1f))
@@ -673,10 +678,10 @@ private fun Toolbar(vm: AppModel, onSites: () -> Unit, onProducts: () -> Unit, o
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ToolItem(Icons.Default.CellTower, "Radars", onClick = onSites, onLong = onRecenter)
-        ToolItem(Icons.Default.Radar, vm.product.short, accent = true, onClick = onProducts)
+        ToolItem(Icons.Default.Radar, if (vm.composite) "COMP" else vm.product.short, accent = true, onClick = onProducts)
         // Tilt stepper.
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val enabled = vm.product.tilted
+            val enabled = vm.product.tilted && !vm.composite
             IconButton(onClick = { vm.stepTilt(-1) }, enabled = enabled, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Default.KeyboardArrowDown, "Lower tilt", tint = if (enabled) Color.White else Color(0x44FFFFFF))
             }

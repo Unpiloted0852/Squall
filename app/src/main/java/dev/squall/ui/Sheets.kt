@@ -66,11 +66,16 @@ fun ProductSheet(vm: AppModel, onDismiss: () -> Unit) {
     LaunchedEffect(vm.site, vm.product) { vm.probeTilts() }
     BaseSheet(onDismiss) {
         SectionTitle("Product")
+        // All US radars merged into one map (NOAA MRMS), reflectivity only.
+        ProductCard(
+            Products.REF.copy(short = "COMP", name = "Composite · all US radars"), vm.composite,
+            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        ) { vm.showComposite(true) }
         Products.all.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
                 row.forEach { p ->
                     val ok = vm.site?.let { vm.supports(it, p) } ?: true
-                    ProductCard(p, p == vm.product, Modifier.weight(1f).alpha(if (ok) 1f else 0.35f), ok) { vm.selectProduct(p) }
+                    ProductCard(p, p == vm.product && !vm.composite, Modifier.weight(1f).alpha(if (ok) 1f else 0.35f), ok) { vm.selectProduct(p) }
                 }
             }
         }
@@ -78,7 +83,10 @@ fun ProductSheet(vm: AppModel, onDismiss: () -> Unit) {
             Text("${vm.site?.icao} is an airport TDWR: reflectivity and velocity only, updated about every minute out to 55 miles.",
                 color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
         }
-        if (vm.product.tilted) {
+        if (vm.composite) {
+            Text("NOAA's multi-radar mosaic of the US, about 1 km detail, every 2 minutes. Pick a product below or tap a radar on the map for one radar's full detail.",
+                color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+        } else if (vm.product.tilted) {
             SectionTitle("Elevation")
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Products.TILTS.forEachIndexed { i, t ->
