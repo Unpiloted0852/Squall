@@ -1,0 +1,1 @@
+- The Android Auto section no longer suggests Android Auto's Unknown sources setting, which doesn't make Squall appear on a car screen
