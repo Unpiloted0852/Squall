@@ -1,0 +1,1 @@
+- While an update downloads, a card on the radar screen shows its progress
