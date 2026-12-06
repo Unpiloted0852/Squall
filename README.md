@@ -9,6 +9,7 @@ Weather radar and live lightning for Android.
 - NEXRAD radar at full resolution, with a live sweep a few seconds behind the radar
 - Reflectivity, velocity, dual-pol, VIL and echo tops at every tilt
 - Canadian radars, and European radars from more than 20 countries, including Germany, France, the Netherlands, Spain, Poland and the Nordic countries
+- Composite of all radars in one map, picked by where you look: the US, Alaska, Hawaii, the Caribbean, Guam and Europe
 - Live lightning with real-time thunder fronts
 - NWS warning polygons, with optional alerts for warnings at your location
 - Loops, a point inspector and a distance tool
@@ -25,7 +26,7 @@ Android Auto only shows apps installed from the Play Store unless you allow othe
 3. In the ⋮ menu, open **Developer settings** and turn on **Unknown sources**.
 4. Reconnect to the car; Squall Radar appears in the app launcher.
 
-Data: NOAA NEXRAD and GOES (via the NOAA Open Data program), National Weather Service, Deutscher Wetterdienst, Finnish Meteorological Institute, SMHI, Danish Meteorological Institute, Czech Hydrometeorological Institute, EUMETNET OPERA, Environment and Climate Change Canada, Natural Earth, US Census Bureau, OpenStreetMap contributors (tiles by OpenFreeMap).
+Data: NOAA NEXRAD, MRMS and GOES (via the NOAA Open Data program), National Weather Service, Deutscher Wetterdienst, Finnish Meteorological Institute, SMHI, Danish Meteorological Institute, Czech Hydrometeorological Institute, EUMETNET OPERA, Environment and Climate Change Canada, Natural Earth, US Census Bureau, OpenStreetMap contributors (tiles by OpenFreeMap).
 
 Not for navigation or life-safety decisions. Follow official NWS warnings.
 

@@ -325,6 +325,8 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                 "Radar: NOAA NEXRAD Level 3 (super-resolution) via the NOAA Open Data program on AWS, refreshed every 30 s.\n" +
                     "European radars: Deutscher Wetterdienst, Finnish Meteorological Institute, Danish Meteorological Institute, " +
                     "SMHI, Czech Hydrometeorological Institute and EUMETNET OPERA open data (CC BY 4.0), every 5–10 minutes.\n" +
+                    "Composites: NOAA MRMS merged base reflectivity (US, Alaska, Hawaii, Caribbean, Guam), every 2 minutes; " +
+                    "EUMETNET OPERA maximum reflectivity composite of Europe (CC BY 4.0), every 5 minutes.\n" +
                     "Canadian radars: Environment and Climate Change Canada 1 km precipitation mosaic (Open Government Licence – Canada), every 6 minutes.\n" +
                     "Lightning: NOAA GOES-19/GOES-18 Geostationary Lightning Mapper, polled every 10 s. GLM sees in-cloud and " +
                     "cloud-to-ground flashes from orbit; positions are good to a few km.\n" +

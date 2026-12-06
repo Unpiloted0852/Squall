@@ -1,0 +1,3 @@
+- New composite view: all radars merged into one map, for the US, Alaska, Hawaii, the Caribbean and Guam (NOAA MRMS) and Europe (EUMETNET OPERA), switching region as you pan
+- Zoomed in on the composite, a small button switches to the nearby radar for finer detail
+- The lightning count is hidden outside lightning coverage
