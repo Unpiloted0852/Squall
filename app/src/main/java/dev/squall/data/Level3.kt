@@ -48,11 +48,13 @@ class RadarFrame(
 }
 
 object Level3 {
-    private val known = setOf(153, 154, 159, 161, 163, 165, 134, 135)
+    private val known = setOf(153, 154, 159, 161, 163, 165, 134, 135, 180, 182, 186)
 
     /** Bin spacing per product code. */
     private fun binKm(code: Int) = when (code) {
         134, 135 -> 1.0f
+        180, 182 -> 0.15f // TDWR
+        186 -> 0.3f
         else -> 0.25f
     }
 
@@ -116,15 +118,15 @@ object Level3 {
         val values = FloatArray(256) { Float.NaN }
         val folded = BooleanArray(256)
         when (code) {
-            153, 154 -> {
+            153, 154, 180, 182, 186 -> {
                 val min = hw(31) / 10f
                 val inc = hw(32) / 10f
                 val ms2kt = 1.943844f
                 for (c in 2..255) {
                     val v = min + (c - 2) * inc
-                    values[c] = if (code == 154) v * ms2kt else v
+                    values[c] = if (code == 154 || code == 182) v * ms2kt else v
                 }
-                if (code == 154) folded[1] = true
+                if (code == 154 || code == 182) folded[1] = true
             }
             159, 161, 163 -> {
                 val scale = fl(31)

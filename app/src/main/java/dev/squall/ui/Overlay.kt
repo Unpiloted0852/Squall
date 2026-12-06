@@ -1,23 +1,40 @@
 package dev.squall.ui
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
-import androidx.compose.foundation.Canvas
+import android.util.LruCache
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import dev.squall.gl.MapMarks
+import dev.squall.gl.PlacedSprite
+import dev.squall.gl.Sprite
 import dev.squall.map.BaseMap
 import dev.squall.map.Cam
+import dev.squall.map.LabelKind
 import dev.squall.map.Merc
 import dev.squall.map.Site
+import dev.squall.map.TileLabel
+import kotlin.math.ceil
+import kotlin.math.floor
 
 /** Screen rectangles of drawn site markers, for tap hit-testing. */
 class SiteHits { val list = ArrayList<Pair<RectF, Site>>() }
 
+private val spriteCache = LruCache<String, Sprite>(800)
+
+/**
+ * Lays out labels and markers (with collision handling) for the current camera and hands them to
+ * the GL renderer, which draws them pinned to the map in the same frame as the map itself.
+ * Only the inspector crosshair, which belongs to the screen rather than the map, is drawn here.
+ */
 @Composable
 fun MapOverlay(
     base: BaseMap,
@@ -31,101 +48,210 @@ fun MapOverlay(
     modifier: Modifier = Modifier,
     /** Live sweep: radar (lat, lon), azimuth of the newest radial, range in km. */
     sweep: Triple<Pair<Double, Double>, Float, Float>? = null,
+    /** Place, airport and route labels from the vector tiles, best first. */
+    tileLabels: List<TileLabel> = emptyList(),
+    showTdwr: Boolean = true,
+    publish: (MapMarks) -> Unit,
 ) {
     val d = cam.density
     val paints = remember(d) { OverlayPaints(d) }
-    Canvas(modifier) {
+    val marks = remember(cam, selected, myLoc, showCities, showSites, sweep, tileLabels, showTdwr) {
+        Layout(cam, paints, hits).run {
+            build(base, selected, myLoc, showCities, showSites, tileLabels, showTdwr)
+            MapMarks(out, sweep?.let { sweepLine(it) })
+        }
+    }
+    SideEffect { publish(marks) }
+
+    if (inspect != null) androidx.compose.foundation.Canvas(modifier) {
         drawIntoCanvas { cv ->
             val c = cv.nativeCanvas
-            val w = size.width; val h = size.height
-            val placed = ArrayList<RectF>()
+            val x = inspect.x; val y = inspect.y
+            c.drawCircle(x, y, 14 * d, paints.crossHalo)
+            c.drawCircle(x, y, 14 * d, paints.cross)
+            c.drawLine(x - 24 * d, y, x - 6 * d, y, paints.cross)
+            c.drawLine(x + 6 * d, y, x + 24 * d, y, paints.cross)
+            c.drawLine(x, y - 24 * d, x, y - 6 * d, paints.cross)
+            c.drawLine(x, y + 6 * d, x, y + 24 * d, paints.cross)
+        }
+    }
+}
 
-            // Live sweep line from the radar along the newest radial.
-            sweep?.let { (site, az, rk) ->
-                val (la, lo) = site
-                val x0 = cam.toScreenX(Merc.x(lo)); val y0 = cam.toScreenY(Merc.y(la))
-                val br = Math.toRadians(az.toDouble()); val dr = rk / 6371.0
-                val p1 = Math.toRadians(la)
-                val p2 = Math.asin(Math.sin(p1) * Math.cos(dr) + Math.cos(p1) * Math.sin(dr) * Math.cos(br))
-                val l2 = Math.toRadians(lo) + Math.atan2(Math.sin(br) * Math.sin(dr) * Math.cos(p1), Math.cos(dr) - Math.sin(p1) * Math.sin(p2))
-                val x1 = cam.toScreenX(Merc.x(Math.toDegrees(l2))); val y1 = cam.toScreenY(Merc.y(Math.toDegrees(p2)))
-                c.drawLine(x0, y0, x1, y1, paints.sweep)
+/** World-coordinate segment from the radar along the newest radial. */
+private fun sweepLine(s: Triple<Pair<Double, Double>, Float, Float>): FloatArray {
+    val (site, az, rk) = s
+    val (la, lo) = site
+    val br = Math.toRadians(az.toDouble()); val dr = rk / 6371.0
+    val p1 = Math.toRadians(la)
+    val p2 = Math.asin(Math.sin(p1) * Math.cos(dr) + Math.cos(p1) * Math.sin(dr) * Math.cos(br))
+    val l2 = Math.toRadians(lo) + Math.atan2(Math.sin(br) * Math.sin(dr) * Math.cos(p1), Math.cos(dr) - Math.sin(p1) * Math.sin(p2))
+    return floatArrayOf(Merc.x(lo).toFloat(), Merc.y(la).toFloat(), Merc.x(Math.toDegrees(l2)).toFloat(), Merc.y(Math.toDegrees(p2)).toFloat())
+}
+
+private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits) {
+    val d = cam.density
+    val w = cam.width.toFloat(); val h = cam.height.toFloat()
+    val placed = ArrayList<RectF>()
+    val out = ArrayList<PlacedSprite>()
+
+    /**
+     * Places one item. [rel] is its box relative to the anchor; [draw] paints it with the anchor
+     * at the origin. Bitmaps are cached by [key], which must capture everything that affects pixels.
+     */
+    fun put(key: String, wx: Double, wy: Double, rel: RectF, collide: Boolean = true, draw: (Canvas) -> Unit): RectF? {
+        val x = cam.toScreenX(wx); val y = cam.toScreenY(wy)
+        val r = RectF(rel).apply { offset(x, y) }
+        if (collide && placed.any { RectF.intersects(it, r) }) return null
+        val k = "$key|$d"
+        val s = spriteCache.get(k) ?: run {
+            val pad = 4 * d
+            val ox = floor(rel.left - pad).toInt(); val oy = floor(rel.top - pad).toInt()
+            val bw = ceil(rel.right + pad).toInt() - ox; val bh = ceil(rel.bottom + pad).toInt() - oy
+            val bmp = Bitmap.createBitmap(bw.coerceAtLeast(1), bh.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            c.translate(-ox.toFloat(), -oy.toFloat())
+            draw(c)
+            Sprite(bmp, ox, oy).also { spriteCache.put(k, it) }
+        }
+        out += PlacedSprite(wx, wy, s)
+        return r
+    }
+
+    fun onScreen(wx: Double, wy: Double, m: Float): Boolean {
+        val x = cam.toScreenX(wx); val y = cam.toScreenY(wy)
+        return x >= -m && y >= -m && x <= w + m && y <= h + m
+    }
+
+    fun build(base: BaseMap, selected: Site?, myLoc: Pair<Double, Double>?, showCities: Boolean, showSites: Boolean, tileLabels: List<TileLabel>, showTdwr: Boolean) {
+        // My location.
+        myLoc?.let { (la, lo) ->
+            val wx = Merc.x(lo); val wy = Merc.y(la)
+            if (onScreen(wx, wy, 20f)) {
+                put("loc", wx, wy, RectF(-9 * d, -9 * d, 9 * d, 9 * d), collide = false) { c ->
+                    c.drawCircle(0f, 0f, 9 * d, paints.locHalo)
+                    c.drawCircle(0f, 0f, 6 * d, paints.white)
+                    c.drawCircle(0f, 0f, 4.5f * d, paints.locDot)
+                }?.let { placed += it }
             }
+        }
 
-            // My location.
-            myLoc?.let { (la, lo) ->
-                val x = cam.toScreenX(Merc.x(lo)); val y = cam.toScreenY(Merc.y(la))
-                if (x in -20f..w + 20 && y in -20f..h + 20) {
-                    c.drawCircle(x, y, 9 * d, paints.locHalo)
-                    c.drawCircle(x, y, 6 * d, paints.white)
-                    c.drawCircle(x, y, 4.5f * d, paints.locDot)
-                    placed += RectF(x - 8 * d, y - 8 * d, x + 8 * d, y + 8 * d)
-                }
-            }
-
-            // Radar sites.
-            hits.list.clear()
-            if (showSites) {
-                val labelled = cam.zoom >= 4.6
-                // Selected radar first so it always gets its label; others give way on overlap.
-                val ordered = base.sites.sortedByDescending { it.icao == selected?.icao }
-                for (s in ordered) {
-                    val x = cam.toScreenX(s.wx); val y = cam.toScreenY(s.wy)
-                    if (x < -40 || y < -20 || x > w + 40 || y > h + 20) continue
-                    val sel = s.icao == selected?.icao
-                    val tw = paints.site.measureText(s.icao)
-                    val r = RectF(x - tw / 2 - 5 * d, y - 9 * d, x + tw / 2 + 5 * d, y + 9 * d)
-                    if (sel || (labelled && placed.none { RectF.intersects(it, r) })) {
-                        c.drawRoundRect(r, 4 * d, 4 * d, if (sel) paints.siteSelBg else paints.siteBg)
-                        c.drawRoundRect(r, 4 * d, 4 * d, if (sel) paints.siteSelStroke else paints.siteStroke)
-                        c.drawText(s.icao, x, y + 4 * d, if (sel) paints.siteSelText else paints.site)
-                        placed += r
-                        hits.list += RectF(r.left - 6 * d, r.top - 6 * d, r.right + 6 * d, r.bottom + 6 * d) to s
-                    } else {
-                        c.drawCircle(x, y, 3.2f * d, paints.siteDot)
-                        hits.list += RectF(x - 16 * d, y - 16 * d, x + 16 * d, y + 16 * d) to s
-                    }
-                }
-            }
-
-            // City labels, largest first, skipping collisions.
-            if (showCities) {
-                val minPop = when {
-                    cam.zoom < 4.0 -> 3_000_000
-                    cam.zoom < 5.0 -> 800_000
-                    cam.zoom < 6.0 -> 200_000
-                    cam.zoom < 7.0 -> 60_000
-                    cam.zoom < 8.0 -> 15_000
-                    else -> 0
-                }
-                var n = 0
-                for (city in base.cities) {
-                    if (city.pop < minPop) break
-                    val x = cam.toScreenX(city.wx); val y = cam.toScreenY(city.wy)
-                    if (x < 0 || y < 0 || x > w || y > h) continue
-                    val big = city.pop >= 1_000_000
-                    val p = if (big) paints.cityBig else paints.city
-                    val tw = p.measureText(city.name)
-                    val r = RectF(x - tw / 2 - 3 * d, y - 16 * d, x + tw / 2 + 3 * d, y + 3 * d)
-                    if (placed.any { RectF.intersects(it, r) }) continue
+        // Radar sites: selected first so it always gets its label; others give way on overlap.
+        hits.list.clear()
+        if (showSites) {
+            val labelled = cam.zoom >= 4.6
+            val ordered = base.sites.filter { showTdwr || !it.tdwr || it.icao == selected?.icao }
+                .sortedWith(compareByDescending<Site> { it.icao == selected?.icao }.thenBy { it.tdwr })
+            for (s in ordered) {
+                if (!onScreen(s.wx, s.wy, 40f)) continue
+                val x = cam.toScreenX(s.wx); val y = cam.toScreenY(s.wy)
+                val sel = s.icao == selected?.icao
+                val tw = paints.site.measureText(s.icao)
+                val rel = RectF(-tw / 2 - 5 * d, -9 * d, tw / 2 + 5 * d, 9 * d)
+                val r = if (sel || labelled) put("site|${s.icao}|$sel", s.wx, s.wy, rel, collide = !sel) { c ->
+                    c.drawRoundRect(rel, 4 * d, 4 * d, if (sel) paints.siteSelBg else paints.siteBg)
+                    c.drawRoundRect(rel, 4 * d, 4 * d, if (sel) paints.siteSelStroke else if (s.tdwr) paints.tdwrStroke else paints.siteStroke)
+                    c.drawText(s.icao, 0f, 4 * d, if (sel) paints.siteSelText else if (s.tdwr) paints.tdwrText else paints.site)
+                } else null
+                if (r != null) {
                     placed += r
-                    c.drawCircle(x, y, 2.2f * d, paints.cityDot)
-                    c.drawText(city.name, x, y - 5 * d, paints.halo(p))
-                    c.drawText(city.name, x, y - 5 * d, p)
-                    if (++n > 70) break
+                    hits.list += RectF(r.left - 6 * d, r.top - 6 * d, r.right + 6 * d, r.bottom + 6 * d) to s
+                } else {
+                    put("sitedot|${s.tdwr}", s.wx, s.wy, RectF(-3.2f * d, -3.2f * d, 3.2f * d, 3.2f * d), collide = false) { c ->
+                        c.drawCircle(0f, 0f, 3.2f * d, if (s.tdwr) paints.tdwrDot else paints.siteDot)
+                    }
+                    hits.list += RectF(x - 16 * d, y - 16 * d, x + 16 * d, y + 16 * d) to s
                 }
             }
+        }
 
-            // Inspector crosshair.
-            inspect?.let { o ->
-                val x = o.x; val y = o.y
-                c.drawCircle(x, y, 14 * d, paints.crossHalo)
-                c.drawCircle(x, y, 14 * d, paints.cross)
-                c.drawLine(x - 24 * d, y, x - 6 * d, y, paints.cross)
-                c.drawLine(x + 6 * d, y, x + 24 * d, y, paints.cross)
-                c.drawLine(x, y - 24 * d, x, y - 6 * d, paints.cross)
-                c.drawLine(x, y + 6 * d, x, y + 24 * d, paints.cross)
+        val tiledPlaces = tileLabels.any { it.kind != LabelKind.AIRPORT && it.kind != LabelKind.SHIELD }
+        if (tileLabels.isNotEmpty()) tileLabels(tileLabels)
+
+        // Bundled city labels (offline fallback), largest first.
+        if (showCities && !tiledPlaces) {
+            val minPop = when {
+                cam.zoom < 4.0 -> 3_000_000
+                cam.zoom < 5.0 -> 800_000
+                cam.zoom < 6.0 -> 200_000
+                cam.zoom < 7.0 -> 60_000
+                cam.zoom < 8.0 -> 15_000
+                else -> 0
             }
+            var n = 0
+            for (city in base.cities) {
+                if (city.pop < minPop) break
+                if (!onScreen(city.wx, city.wy, 0f)) continue
+                val p = if (city.pop >= 1_000_000) paints.cityBig else paints.city
+                val tw = p.measureText(city.name)
+                val rel = RectF(-tw / 2 - 3 * d, -16 * d, tw / 2 + 3 * d, 3 * d)
+                val r = put("city|${city.name}|${p === paints.cityBig}", city.wx, city.wy, rel) { c ->
+                    c.drawCircle(0f, 0f, 2.2f * d, paints.cityDot)
+                    c.drawText(city.name, 0f, -5 * d, paints.halo(p))
+                    c.drawText(city.name, 0f, -5 * d, p)
+                } ?: continue
+                placed += r
+                if (++n > 70) break
+            }
+        }
+    }
+
+    fun tileLabels(labels: List<TileLabel>) {
+        val shields = HashMap<String, MutableList<Pair<Float, Float>>>()
+        var n = 0
+        for (l in labels) {
+            if (n > 90) break
+            if (!onScreen(l.wx, l.wy, 0f)) continue
+            val x = cam.toScreenX(l.wx); val y = cam.toScreenY(l.wy)
+            when (l.kind) {
+                LabelKind.SHIELD -> {
+                    // One shield per route every ~180 dp; the tiles repeat refs on every segment.
+                    val near = shields[l.text]?.any { (px, py) -> (px - x) * (px - x) + (py - y) * (py - y) < (180 * d) * (180 * d) } == true
+                    if (near) continue
+                    val (bg, fg) = paints.shield(l.network)
+                    val tw = fg.measureText(l.text)
+                    val rel = RectF(-tw / 2 - 4 * d, -7 * d, tw / 2 + 4 * d, 7 * d)
+                    val r = put("shield|${l.text}|${l.network}", l.wx, l.wy, rel) { c ->
+                        c.drawRoundRect(rel, 3 * d, 3 * d, bg)
+                        c.drawRoundRect(rel, 3 * d, 3 * d, paints.shieldStroke)
+                        c.drawText(l.text, 0f, 3.5f * d, fg)
+                    } ?: continue
+                    placed += r
+                    shields.getOrPut(l.text) { ArrayList() } += x to y
+                }
+                LabelKind.AIRPORT -> {
+                    val p = paints.airport
+                    val sub = if (cam.zoom >= 10.5) l.sub else null
+                    val tw = maxOf(p.measureText(l.text), sub?.let { paints.airportSub.measureText(it) } ?: 0f)
+                    val rel = RectF(-tw / 2 - 3 * d, -8 * d, tw / 2 + 3 * d, (if (sub != null) 26 else 15) * d)
+                    val r = put("apt|${l.text}|$sub", l.wx, l.wy, rel) { c ->
+                        c.drawText("✈", 0f, 4 * d, paints.halo(paints.airportIcon)); c.drawText("✈", 0f, 4 * d, paints.airportIcon)
+                        c.drawText(l.text, 0f, 15 * d, paints.halo(p)); c.drawText(l.text, 0f, 15 * d, p)
+                        if (sub != null) {
+                            c.drawText(sub, 0f, 26 * d, paints.halo(paints.airportSub)); c.drawText(sub, 0f, 26 * d, paints.airportSub)
+                        }
+                    } ?: continue
+                    placed += r
+                }
+                else -> {
+                    val p = when (l.kind) {
+                        LabelKind.CITY -> if (l.priority <= 3 || cam.zoom >= 8) paints.cityBig else paints.city
+                        LabelKind.TOWN -> paints.city
+                        LabelKind.SUBURB -> paints.suburb
+                        else -> paints.village
+                    }
+                    val dot = l.kind != LabelKind.SUBURB && cam.zoom < 11.5
+                    val tw = p.measureText(l.text)
+                    val ty = if (dot) -5 * d else 4 * d
+                    val rel = RectF(-tw / 2 - 3 * d, ty - p.textSize, tw / 2 + 3 * d, if (dot) 3 * d else ty + 3 * d)
+                    val r = put("place|${l.text}|${l.kind}|${p.textSize}|${p.color}|$dot", l.wx, l.wy, rel) { c ->
+                        if (dot) c.drawCircle(0f, 0f, 2.2f * d, paints.cityDot)
+                        c.drawText(l.text, 0f, ty, paints.halo(p))
+                        c.drawText(l.text, 0f, ty, p)
+                    } ?: continue
+                    placed += r
+                }
+            }
+            n++
         }
     }
 }
@@ -148,11 +274,30 @@ private class OverlayPaints(private val d: Float) {
     val siteStroke = p(0x80A0AAB8, style = Paint.Style.STROKE, stroke = 1f)
     val siteSelStroke = p(0xFFFFFFFF, style = Paint.Style.STROKE, stroke = 1.2f)
     val siteDot = p(0xB0A0AAB8)
+    val tdwrText = p(0xFFB9A6E8, 10.5f, bold = true).apply { typeface = Typeface.MONOSPACE; isFakeBoldText = true }
+    val tdwrStroke = p(0x80A08AD8, style = Paint.Style.STROKE, stroke = 1f)
+    val tdwrDot = p(0xB0A08AD8)
     val city = p(0xFFC4CAD2, 11.5f)
     val cityBig = p(0xFFE6EAF0, 13f, bold = true)
     val cityDot = p(0xFFB0B8C4)
+    val village = p(0xFFAEB5BE, 10.5f)
+    val suburb = p(0xFF8D96A1, 10.5f).apply { letterSpacing = 0.06f }
+    val airport = p(0xFF9CC8FF, 10.5f, bold = true)
+    val airportSub = p(0xFF7FA6D0, 9.5f)
+    val airportIcon = p(0xFF9CC8FF, 12f)
+    val shieldStroke = p(0x60000000, style = Paint.Style.STROKE, stroke = 1f)
+    private val shieldText = p(0xFFFFFFFF, 9.5f, bold = true)
+    private val shieldDark = p(0xFF111111, 9.5f, bold = true)
+    private val interstate = p(0xFF2F57A8)
+    private val usHwy = p(0xFFE4E6EA)
+    private val stateHwy = p(0xFF3C4550)
+    /** Background and text paint for a route shield, by OpenMapTiles network. */
+    fun shield(network: String): Pair<Paint, Paint> = when {
+        network == "us-interstate" -> interstate to shieldText
+        network == "us-highway" -> usHwy to shieldDark
+        else -> stateHwy to shieldText
+    }
     val cross = p(0xFFFFFFFF, style = Paint.Style.STROKE, stroke = 1.6f)
-    val sweep = p(0x70FFFFFF, style = Paint.Style.STROKE, stroke = 1.2f)
     val crossHalo = p(0x66000000, style = Paint.Style.STROKE, stroke = 4f)
     private val halos = HashMap<Paint, Paint>()
     fun halo(src: Paint) = halos.getOrPut(src) {

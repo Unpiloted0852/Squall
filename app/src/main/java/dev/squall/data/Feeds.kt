@@ -131,6 +131,7 @@ class LightningFeed {
     private val lastKey = HashMap<String, String>()
     private val flashes = ArrayList<Flash>()
     private val gate = Semaphore(4)
+    private var lastWindowMs = 0L
 
     class Result(val all: List<Flash>, val fresh: List<Flash>)
 
@@ -141,6 +142,9 @@ class LightningFeed {
     /** Returns all flashes newer than [windowMs] plus the ones that just arrived. */
     suspend fun poll(windowMs: Long, west: Boolean): Result = coroutineScope {
         val now = System.currentTimeMillis()
+        // A longer window than last time (loop history): list again from the new edge so the
+        // older files get fetched; already-fetched files are skipped via [done].
+        synchronized(done) { if (windowMs > lastWindowMs) lastKey.clear(); lastWindowMs = windowMs }
         val sats = if (west) listOf("noaa-goes19", "noaa-goes18") else listOf("noaa-goes19")
         val jobs = sats.map { bucket -> async { fetchNew(bucket, now, windowMs, west) } }
         val fresh = jobs.awaitAll().flatten()
@@ -157,8 +161,10 @@ class LightningFeed {
         val sat = if (bucket.endsWith("18")) "G18" else "G19"
         val keys = ArrayList<String>()
         // Keys sort by scan start time, so listing can begin right at the window edge.
-        // A window touches at most two hour folders.
-        for (h in linkedSetOf(hourPrefix(since), hourPrefix(now))) {
+        val hours = LinkedHashSet<String>()
+        var t = since
+        while (t < now + 3_600_000L) { hours += hourPrefix(minOf(t, now)); t += 3_600_000L }
+        for (h in hours) {
             val edge = h + "OR_GLM-L2-LCFA_${sat}_s" + synchronized(stampFmt) { stampFmt.format(since) }
             val after = maxOf(edge, lastKey[bucket]?.takeIf { it.startsWith(h) } ?: "")
             keys += Net.s3List(bucket, h, startAfter = after)
@@ -181,7 +187,7 @@ class LightningFeed {
             // Only skip ahead in listings once everything before this point is in hand.
             synchronized(done) {
                 if (want.all { it in done } && want.isNotEmpty()) lastKey[bucket] = maxOf(lastKey[bucket] ?: "", want.first())
-                if (done.size > 600) done.removeAll { (Glm.startTimeMs(it) ?: 0) < since }
+                if (done.size > 2000) done.removeAll { (Glm.startTimeMs(it) ?: 0) < since }
             }
         }.filter { f ->
             // With both satellites on, split coverage at 110°W so flashes aren't doubled.

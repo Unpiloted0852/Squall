@@ -24,8 +24,8 @@ interface MapListener {
 }
 
 @SuppressLint("ViewConstructor")
-class MapGLView(ctx: Context, base: BaseMap, initial: Cam) : GLSurfaceView(ctx) {
-    val renderer = MapRenderer(base)
+class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?, initial: Cam) : GLSurfaceView(ctx) {
+    val renderer = MapRenderer(base, tiles)
     var listener: MapListener? = null
     var inspecting = false
         private set
@@ -216,18 +216,18 @@ class MapGLView(ctx: Context, base: BaseMap, initial: Cam) : GLSurfaceView(ctx) 
 
     companion object {
         const val MIN_ZOOM = 2.5
-        const val MAX_ZOOM = 12.5
+        const val MAX_ZOOM = 14.0
     }
 }
 
-/** Prefer 4x MSAA for smooth boundaries; fall back to plain RGBA8888. */
+/** Prefer 4x MSAA and a stencil buffer (for polygon fills); fall back step by step. */
 private class MsaaChooser : GLSurfaceView.EGLConfigChooser {
     override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
         val es3 = 0x40 // EGL_OPENGL_ES3_BIT_KHR
-        fun pick(samples: Int): EGLConfig? {
+        fun pick(samples: Int, stencil: Int = 8): EGLConfig? {
             val attrs = intArrayOf(
                 EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 0, EGL10.EGL_RENDERABLE_TYPE, es3,
+                EGL10.EGL_DEPTH_SIZE, 0, EGL10.EGL_STENCIL_SIZE, stencil, EGL10.EGL_RENDERABLE_TYPE, es3,
                 EGL10.EGL_SAMPLE_BUFFERS, if (samples > 0) 1 else 0, EGL10.EGL_SAMPLES, samples,
                 EGL10.EGL_NONE,
             )
@@ -235,6 +235,6 @@ private class MsaaChooser : GLSurfaceView.EGLConfigChooser {
             val cfgs = arrayOfNulls<EGLConfig>(1)
             return if (egl.eglChooseConfig(display, attrs, cfgs, 1, n) && n[0] > 0) cfgs[0] else null
         }
-        return pick(4) ?: pick(0) ?: error("No EGL config")
+        return pick(4) ?: pick(0) ?: pick(4, 0) ?: pick(0, 0) ?: error("No EGL config")
     }
 }

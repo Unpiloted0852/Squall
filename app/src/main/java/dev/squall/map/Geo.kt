@@ -76,7 +76,9 @@ class City(val name: String, val lat: Double, val lon: Double, val pop: Int) {
 class Site(val icao: String, val name: String, val state: String, val lat: Double, val lon: Double, val elevFt: Double) {
     val id3 get() = icao.substring(1)
     val wx = Merc.x(lon); val wy = Merc.y(lat)
-    val label get() = if (state.isNotEmpty()) "$name, $state" else name
+    /** FAA Terminal Doppler Weather Radar: short range, fast updates, reflectivity and velocity only. */
+    val tdwr get() = icao.startsWith("T") && icao != "TJUA"
+    val label get() = (if (state.isNotEmpty()) "$name, $state" else name) + if (tdwr) " · TDWR" else ""
 }
 
 class BaseMap(

@@ -6,21 +6,38 @@ import android.util.Log
 import dev.squall.data.RadarFrame
 import dev.squall.map.BaseMap
 import dev.squall.map.Cam
+import dev.squall.map.FillKind
+import dev.squall.map.LineKind
 import dev.squall.map.Merc
+import dev.squall.map.TileData
+import dev.squall.map.TileId
+import dev.squall.map.TileManager
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
 data class Layers(
     val counties: Boolean = true,
-    val roads: Boolean = true,
+    /** 0 off, 1 highways and main roads, 2 every street. */
+    val roadLevel: Int = 0,
+    val water: Boolean = true,
+    val parks: Boolean = false,
+    val urban: Boolean = true,
+    val airports: Boolean = true,
+    val rail: Boolean = false,
+    val buildings: Boolean = false,
+    /** Pure black land for OLED screens instead of dark slate. */
+    val oled: Boolean = true,
     val cities: Boolean = true,
     val sites: Boolean = true,
+    val tdwr: Boolean = true,
     val lightning: Boolean = true,
     val warnings: Boolean = true,
     val rings: Boolean = false,
@@ -28,20 +45,41 @@ data class Layers(
     val lightningMinutes: Int = 15,
 )
 
+/** A pre-rendered label bitmap; its top-left sits at (ox, oy) whole pixels from the anchor. */
+class Sprite(val bmp: android.graphics.Bitmap, val ox: Int, val oy: Int)
+
+/** A sprite pinned to a world position. */
+class PlacedSprite(val wx: Double, val wy: Double, val sprite: Sprite)
+
+/** Everything drawn on top of the map: labels and markers, plus the live sweep line (world coords). */
+class MapMarks(val sprites: List<PlacedSprite>, val sweep: FloatArray?)
+
 /** Lightning flashes packed for the GPU: x, y (world), t and show time (seconds since [baseMs]). */
 class FlashBuf(val xyt: FloatArray, val count: Int, val baseMs: Long)
 
 /** One warning polygon outline (GL_LINES pairs in world coords) and its colour. */
 class AlertShape(val lines: FloatArray, val argb: Int)
 
-class MapRenderer(private val base: BaseMap) : GLSurfaceView.Renderer {
+class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : GLSurfaceView.Renderer {
     @Volatile var cam: Cam = Cam(0.25, 0.4, 4.0, 1, 1, 1f)
     @Volatile var frame: RadarFrame? = null
     @Volatile var keepKeys: Set<String> = emptySet()
     @Volatile var layers = Layers()
     @Volatile var flashes: FlashBuf? = null
+    /** Show lightning as of this time (a past radar frame), or null for live. */
+    @Volatile var flashTimeMs: Long? = null
     @Volatile var alerts: List<AlertShape> = emptyList()
     @Volatile var ringCenter: Pair<Double, Double>? = null
+    @Volatile var marks: MapMarks? = null
+
+    private var spriteProg = 0
+    private val spriteTex = object : LinkedHashMap<Sprite, Int>(256, 0.75f, true) {}
+    private var sweepVbo = 0
+
+    private var tileProg = 0; private var unitQuad = 0; private var stencil = false
+    private class GpuTile(val vbo: Int, val fills: Map<FillKind, IntArray>, val lines: Map<LineKind, IntArray>)
+    private val gpuTiles = object : LinkedHashMap<TileId, GpuTile>(64, 0.75f, true) {}
+    private var gpuTileSrc = HashMap<TileId, TileData>()
 
     private var mapProg = 0; private var radarProg = 0; private var pointProg = 0; private var thunderProg = 0
     private var quadVbo = 0
@@ -67,6 +105,13 @@ class MapRenderer(private val base: BaseMap) : GLSurfaceView.Renderer {
         radarProg = program(RADAR_VS, RADAR_FS)
         pointProg = program(POINT_VS, POINT_FS)
         thunderProg = program(THUNDER_VS, THUNDER_FS)
+        tileProg = program(TILE_VS, TILE_FS)
+        spriteProg = program(SPRITE_VS, SPRITE_FS)
+        spriteTex.clear()
+        sweepVbo = IntArray(1).also { glGenBuffers(1, it, 0) }[0]
+        unitQuad = vbo(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 0f, 1f, 1f, 0f, 1f), 2).id
+        val sb = IntArray(1); glGetIntegerv(GL_STENCIL_BITS, sb, 0); stencil = sb[0] > 0
+        gpuTiles.clear(); gpuTileSrc.clear()
         quadVbo = vbo(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f), 2).id
         val r = FloatArray(2); glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, r, 0); maxLine = max(1f, r[1])
         land = vbo(base.land.verts, 2); lakes = vbo(base.lakes.verts, 2)
@@ -87,15 +132,30 @@ class MapRenderer(private val base: BaseMap) : GLSurfaceView.Renderer {
     override fun onDrawFrame(gl: GL10?) {
         val c = cam
         val ly = layers
-        glClearColor(0.043f, 0.067f, 0.094f, 1f)
-        glClear(GL_COLOR_BUFFER_BIT)
+        val pal = if (ly.oled) OLED else SLATE
+        glClearColor(((pal.water shr 16) and 0xFF) / 255f, ((pal.water shr 8) and 0xFF) / 255f, (pal.water and 0xFF) / 255f, 1f)
+        glClearStencil(0)
+        glClear(GL_COLOR_BUFFER_BIT or GL_STENCIL_BUFFER_BIT)
         val d = c.density
 
         // Base map fills.
         glUseProgram(mapProg)
         setCam(mapProg, c)
-        drawArr(land, GL_TRIANGLES, 0xFF171C22.toInt())
-        drawArr(lakes, GL_TRIANGLES, 0xFF0B1118.toInt())
+        drawArr(land, GL_TRIANGLES, pal.land)
+        if (ly.water) drawArr(lakes, GL_TRIANGLES, pal.water)
+
+        // Detailed map from vector tiles, under the radar.
+        val slots = tiles?.cover(c).orEmpty()
+        val tiled = slots.isNotEmpty()
+        if (tiled) {
+            for (s in slots) uploadTile(s.data)
+            trimTiles()
+            drawTileFills(c, slots, ly, pal)
+            if (ly.water && c.zoom >= 7.5) {
+                drawTileLines(c, slots, LineKind.RIVER, wz(c.zoom, 7.5, 0.8, 13.0, 2.6), argb(0xFF, 0x1E, 0x34, 0x4A))
+                if (c.zoom >= 10) drawTileLines(c, slots, LineKind.STREAM, wz(c.zoom, 10.0, 0.6, 14.0, 1.4), argb(0xFF, 0x1A, 0x2D, 0x40))
+            }
+        }
 
         // Radar sweep.
         frame?.let { drawRadar(it, c, ly.radarOpacity) }
@@ -109,19 +169,226 @@ class MapRenderer(private val base: BaseMap) : GLSurfaceView.Renderer {
             line(1f * d * 0.6f)
             drawArr(counties, GL_LINES, argb((0x70 * a).toInt(), 0x5A, 0x66, 0x75))
         }
-        if (ly.roads && c.zoom >= 5.0) {
+        if (tiled) {
+            drawTileRoads(c, slots, ly)
+            glUseProgram(mapProg); setCam(mapProg, c)
+        } else if (ly.roadLevel > 0 && c.zoom >= 5.0) {
+            // Offline fallback: bundled major highways.
             val a = ((c.zoom - 5.0) / 0.8).coerceIn(0.0, 1.0)
             line(1.2f * d * 0.7f)
             drawArr(roads, GL_LINES, argb((0x90 * a).toInt(), 0x8C, 0x5E, 0x2E))
         }
-        line(1.1f * d * 0.7f); drawArr(coast, GL_LINES, 0xFF5A6675.toInt())
+        // The bundled coastline is coarse; once tiles draw real shorelines, fade it out.
+        val coastA = if (tiled && ly.water) (1.0 - (c.zoom - 7.0) / 1.5).coerceIn(0.0, 1.0) else 1.0
+        line(1.1f * d * 0.7f); drawArr(coast, GL_LINES, argb((0xFF * coastA).toInt(), 0x5A, 0x66, 0x75))
         line(1.4f * d * 0.7f); drawArr(states, GL_LINES, 0xFF8D97A6.toInt())
         line(1.8f * d * 0.7f); drawArr(countries, GL_LINES, 0xFFB0B8C4.toInt())
 
         if (ly.rings) drawRings(c)
         if (ly.warnings) drawAlerts(c)
         if (ly.lightning) drawFlashes(c, ly.lightningMinutes)
+        marks?.let { drawMarks(c, it) }
     }
+
+    // ---- Labels and markers ----
+
+    /**
+     * Labels are laid out by the UI as bitmaps pinned to world positions and drawn here, in the
+     * same frame as the map, so they never slide against it while panning. Anchors snap to whole
+     * pixels to keep text crisp.
+     */
+    private fun drawMarks(c: Cam, m: MapMarks) {
+        m.sweep?.let { s ->
+            glUseProgram(mapProg); setCam(mapProg, c)
+            glBindBuffer(GL_ARRAY_BUFFER, sweepVbo)
+            glBufferData(GL_ARRAY_BUFFER, 16, fb(s), GL_DYNAMIC_DRAW)
+            line(1.2f * c.density)
+            drawArr(Vbo(sweepVbo, 2), GL_LINES, 0x70FFFFFF)
+        }
+        if (m.sprites.isEmpty()) return
+        glUseProgram(spriteProg)
+        val p = spriteProg
+        glUniform1f(glGetUniformLocation(p, "u_scale"), c.scale.toFloat())
+        glUniform2f(glGetUniformLocation(p, "u_half"), w / 2f, h / 2f)
+        glUniform1i(glGetUniformLocation(p, "u_tex"), 0)
+        val locAnchor = glGetUniformLocation(p, "u_anchor")
+        val locOff = glGetUniformLocation(p, "u_off")
+        val locSize = glGetUniformLocation(p, "u_size")
+        glActiveTexture(GL_TEXTURE0)
+        glBindBuffer(GL_ARRAY_BUFFER, unitQuad)
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, 0)
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA) // bitmaps are premultiplied
+        for (ps in m.sprites) {
+            val s = ps.sprite
+            val tex = spriteTex[s] ?: uploadSprite(s)
+            glBindTexture(GL_TEXTURE_2D, tex)
+            glUniform2f(locAnchor, (ps.wx - c.cx).toFloat(), (ps.wy - c.cy).toFloat())
+            glUniform2f(locOff, s.ox.toFloat(), s.oy.toFloat())
+            glUniform2f(locSize, s.bmp.width.toFloat(), s.bmp.height.toFloat())
+            glDrawArrays(GL_TRIANGLES, 0, 6)
+        }
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        while (spriteTex.size > 500) {
+            val e = spriteTex.entries.first()
+            glDeleteTextures(1, intArrayOf(e.value), 0)
+            spriteTex.remove(e.key)
+        }
+    }
+
+    private fun uploadSprite(s: Sprite): Int {
+        val t = IntArray(1); glGenTextures(1, t, 0)
+        glBindTexture(GL_TEXTURE_2D, t[0])
+        nearest()
+        android.opengl.GLUtils.texImage2D(GL_TEXTURE_2D, 0, s.bmp, 0)
+        spriteTex[s] = t[0]
+        return t[0]
+    }
+
+    // ---- Vector tiles ----
+
+    private fun uploadTile(t: TileData) {
+        if (gpuTileSrc[t.id] === t && gpuTiles.containsKey(t.id)) { gpuTiles[t.id]; return }
+        gpuTiles.remove(t.id)?.let { glDeleteBuffers(1, intArrayOf(it.vbo), 0) }
+        val total = t.fills.values.sumOf { it.size } + t.lines.values.sumOf { it.size }
+        val all = FloatArray(max(2, total))
+        var o = 0
+        val fr = HashMap<FillKind, IntArray>(); val lr = HashMap<LineKind, IntArray>()
+        for ((k, v) in t.fills) { System.arraycopy(v, 0, all, o, v.size); fr[k] = intArrayOf(o / 2, v.size / 2); o += v.size }
+        for ((k, v) in t.lines) { System.arraycopy(v, 0, all, o, v.size); lr[k] = intArrayOf(o / 2, v.size / 2); o += v.size }
+        val id = IntArray(1); glGenBuffers(1, id, 0)
+        glBindBuffer(GL_ARRAY_BUFFER, id[0])
+        glBufferData(GL_ARRAY_BUFFER, all.size * 4, fb(all), GL_STATIC_DRAW)
+        gpuTiles[t.id] = GpuTile(id[0], fr, lr)
+        gpuTileSrc[t.id] = t
+    }
+
+    private fun trimTiles() {
+        while (gpuTiles.size > 96) {
+            val e = gpuTiles.entries.first()
+            glDeleteBuffers(1, intArrayOf(e.value.vbo), 0)
+            gpuTiles.remove(e.key); gpuTileSrc.remove(e.key)
+        }
+    }
+
+    /** Positions a tile's [0,1] coordinates; when an ancestor stands in for [slot], scissors to the slot. */
+    private fun bindTile(c: Cam, slot: TileManager.Slot): GpuTile? {
+        val g = gpuTiles[slot.data.id] ?: return null
+        val t = slot.data.id
+        glUniform2f(glGetUniformLocation(tileProg, "u_off"), (t.wx - c.cx).toFloat(), (t.wy - c.cy).toFloat())
+        glUniform1f(glGetUniformLocation(tileProg, "u_size"), t.size.toFloat())
+        if (t != slot.id) {
+            glEnable(GL_SCISSOR_TEST)
+            val x0 = c.toScreenX(slot.id.wx); val x1 = c.toScreenX(slot.id.wx + slot.id.size)
+            val y0 = c.toScreenY(slot.id.wy); val y1 = c.toScreenY(slot.id.wy + slot.id.size)
+            val sx = floor(x0).toInt(); val sy = floor(h - y1).toInt()
+            glScissor(sx, sy, ceil(x1).toInt() - sx, ceil(h - y0).toInt() - sy)
+        } else glDisable(GL_SCISSOR_TEST)
+        glBindBuffer(GL_ARRAY_BUFFER, g.vbo)
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, 0)
+        return g
+    }
+
+    private fun useTileProg(c: Cam) {
+        glUseProgram(tileProg)
+        glUniform1f(glGetUniformLocation(tileProg, "u_pad"), 0f)
+        glUniform1f(glGetUniformLocation(tileProg, "u_clip"), 0f)
+        glUniform1f(glGetUniformLocation(tileProg, "u_scale"), c.scale.toFloat())
+        glUniform2f(glGetUniformLocation(tileProg, "u_half"), w / 2f, h / 2f)
+    }
+
+    /**
+     * Polygons arrive untriangulated, so each is filled with the stencil trick: a triangle fan
+     * per ring counts winding in the stencil (handling concave shapes and holes), then one quad
+     * over the tile paints wherever the count is non-zero and clears it again.
+     */
+    private fun drawTileFills(c: Cam, slots: List<TileManager.Slot>, ly: Layers, pal: Palette) {
+        if (!stencil) return
+        val kinds = buildList {
+            if (ly.urban) add(FillKind.URBAN to pal.urban)
+            if (ly.parks) { add(FillKind.WOOD to pal.wood); add(FillKind.PARK to pal.park) }
+            if (ly.airports) add(FillKind.AIRPORT to pal.airport)
+            if (ly.water) add(FillKind.WATER to pal.water)
+            if (ly.buildings && c.zoom >= 12.4) {
+                val b = pal.building
+                add(FillKind.BUILDING to argb((0xFF * ((c.zoom - 12.4) / 0.6).coerceIn(0.0, 1.0)).toInt(), (b shr 16) and 0xFF, (b shr 8) and 0xFF, b and 0xFF))
+            }
+        }
+        if (kinds.isEmpty()) return
+        useTileProg(c)
+        glEnable(GL_STENCIL_TEST)
+        for ((kind, col) in kinds) {
+            for (s in slots) {
+                val g = bindTile(c, s) ?: continue
+                val r = g.fills[kind] ?: continue
+                glColorMask(false, false, false, false)
+                glStencilFunc(GL_ALWAYS, 0, 0xFF)
+                // Non-zero winding: overlapping pieces of one area add up instead of cancelling
+                // (OpenMapTiles splits large forests and parks into overlapping squares), while
+                // holes, wound the other way, still subtract.
+                glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP)
+                glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP)
+                glDrawArrays(GL_TRIANGLES, r[0], r[1])
+                glColorMask(true, true, true, true)
+                glStencilFunc(GL_NOTEQUAL, 0, 0xFF)
+                glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO)
+                glUniform1f(glGetUniformLocation(tileProg, "u_clip"), 0f)
+                color(tileProg, col)
+                // Grow the cover quad ~2 px past the tile edge: neighbouring tiles then overlap
+                // (both carry the same buffered polygons there) instead of leaving hairline gaps.
+                glUniform1f(glGetUniformLocation(tileProg, "u_pad"), (2.0 * c.density / (s.data.id.size * c.scale)).toFloat())
+                glBindBuffer(GL_ARRAY_BUFFER, unitQuad)
+                glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, 0)
+                glDrawArrays(GL_TRIANGLES, 0, 6)
+                glUniform1f(glGetUniformLocation(tileProg, "u_pad"), 0f)
+            }
+        }
+        glDisable(GL_STENCIL_TEST)
+        glDisable(GL_SCISSOR_TEST)
+    }
+
+    private fun drawTileLines(c: Cam, slots: List<TileManager.Slot>, kind: LineKind, dp: Float, col: Int) {
+        if ((col ushr 24) == 0) return
+        useTileProg(c)
+        line(dp * c.density)
+        color(tileProg, col)
+        // Lines repeat in each tile's buffer zone; clip to the tile so they don't draw twice.
+        glUniform1f(glGetUniformLocation(tileProg, "u_clip"), 1f)
+        for (s in slots) {
+            val g = bindTile(c, s) ?: continue
+            val r = g.lines[kind] ?: continue
+            glDrawArrays(GL_LINES, r[0], r[1])
+        }
+        glDisable(GL_SCISSOR_TEST)
+    }
+
+    /** Roads, rail and runways over the radar, thin and translucent so echoes stay readable. */
+    private fun drawTileRoads(c: Cam, slots: List<TileManager.Slot>, ly: Layers) {
+        val z = c.zoom
+        fun fade(z0: Double) = ((z - z0) / 0.7).coerceIn(0.0, 1.0)
+        fun col(a: Double, rgb: Int) = argb((a * 0xFF).toInt().coerceIn(0, 255), (rgb shr 16) and 0xFF, (rgb shr 8) and 0xFF, rgb and 0xFF)
+        if (ly.airports && z >= 9) {
+            drawTileLines(c, slots, LineKind.TAXIWAY, wz(z, 11.0, 0.6, 14.0, 1.6), col(0.6 * fade(11.0), 0x5C6672))
+            drawTileLines(c, slots, LineKind.RUNWAY, wz(z, 9.0, 1.2, 14.0, 5.0), col(0.85 * fade(9.0), 0x8A94A2))
+        }
+        if (ly.rail && z >= 8) drawTileLines(c, slots, LineKind.RAIL, wz(z, 8.0, 0.6, 14.0, 1.4), col(0.7 * fade(8.0), 0x6E6478))
+        if (ly.roadLevel == 0) return
+        if (ly.roadLevel >= 2) {
+            if (z >= 12.3) drawTileLines(c, slots, LineKind.PATH, 0.7f, col(0.45 * fade(12.3), 0x4A525C))
+            if (z >= 10.8) drawTileLines(c, slots, LineKind.MINOR, wz(z, 10.8, 0.6, 14.0, 1.8), col(0.6 * fade(10.8), 0x59616B))
+            if (z >= 9.5) drawTileLines(c, slots, LineKind.TERTIARY, wz(z, 9.5, 0.7, 14.0, 2.2), col(0.7 * fade(9.5), 0x6A717A))
+        }
+        if (z >= 11.0) drawTileLines(c, slots, LineKind.RAMP, wz(z, 11.0, 0.6, 14.0, 1.3), col(0.4 * fade(11.0), 0x6A6F76))
+        if (z >= 8.0) drawTileLines(c, slots, LineKind.SECONDARY, wz(z, 8.0, 0.7, 14.0, 2.6), col(0.75 * fade(8.0), 0x7A7F86))
+        if (z >= 6.5) drawTileLines(c, slots, LineKind.PRIMARY, wz(z, 6.5, 0.7, 14.0, 3.0), col(0.8 * fade(6.5), 0x8E8577))
+        drawTileLines(c, slots, LineKind.TRUNK, wz(z, 5.0, 0.8, 14.0, 3.4), col(0.85 * fade(4.6), 0x9C7A4C))
+        drawTileLines(c, slots, LineKind.MOTORWAY, wz(z, 4.0, 0.9, 14.0, 4.0), col(0.9 * fade(3.8), 0xB07E3E))
+    }
+
+    /** Line width in dp, interpolated linearly in zoom between (z0, w0) and (z1, w1). */
+    private fun wz(z: Double, z0: Double, w0: Double, z1: Double, w1: Double) =
+        (w0 + (w1 - w0) * ((z - z0) / (z1 - z0)).coerceIn(0.0, 1.0)).toFloat()
 
     private fun line(px: Float) = glLineWidth(min(maxLine, max(1f, px)))
 
@@ -300,7 +567,9 @@ class MapRenderer(private val base: BaseMap) : GLSurfaceView.Renderer {
         drawThunder(c)
         glUseProgram(pointProg)
         setCam(pointProg, c)
-        glUniform1f(glGetUniformLocation(pointProg, "u_now"), (System.currentTimeMillis() - src.baseMs) / 1000f)
+        val at = flashTimeMs
+        glUniform1f(glGetUniformLocation(pointProg, "u_now"), ((at ?: System.currentTimeMillis()) - src.baseMs) / 1000f)
+        glUniform1f(glGetUniformLocation(pointProg, "u_scrub"), if (at != null) 1f else 0f)
         glUniform1f(glGetUniformLocation(pointProg, "u_window"), minutes * 60f)
         glUniform1f(glGetUniformLocation(pointProg, "u_size"), c.density * (if (c.zoom < 5) 5.5f else 7f))
         glBindBuffer(GL_ARRAY_BUFFER, flashVbo)
@@ -321,7 +590,7 @@ class MapRenderer(private val base: BaseMap) : GLSurfaceView.Renderer {
         if (flashCount == 0) return
         glUseProgram(thunderProg)
         setCam(thunderProg, c)
-        glUniform1f(glGetUniformLocation(thunderProg, "u_now"), (System.currentTimeMillis() - src.baseMs) / 1000f)
+        glUniform1f(glGetUniformLocation(thunderProg, "u_now"), ((flashTimeMs ?: System.currentTimeMillis()) - src.baseMs) / 1000f)
         glUniform1f(glGetUniformLocation(thunderProg, "u_density"), c.density)
         glUniform1f(glGetUniformLocation(thunderProg, "u_speed"), dev.squall.Thunder.SOUND_KM_PER_S.toFloat())
         glUniform1f(glGetUniformLocation(thunderProg, "u_maxKm"), dev.squall.Thunder.AUDIBLE_KM.toFloat())
@@ -380,6 +649,45 @@ class MapRenderer(private val base: BaseMap) : GLSurfaceView.Renderer {
     }
 
     companion object {
+        class Palette(val land: Int, val water: Int, val urban: Int, val wood: Int, val park: Int, val airport: Int, val building: Int)
+        private val SLATE = Palette(0xFF171C22.toInt(), 0xFF0C131B.toInt(), 0xFF1C2128.toInt(), 0xFF162019.toInt(), 0xFF17211B.toInt(), 0xFF1E232B.toInt(), 0xFF252B33.toInt())
+        private val OLED = Palette(0xFF000000.toInt(), 0xFF060B12.toInt(), 0xFF0C0E11.toInt(), 0xFF050B07.toInt(), 0xFF060C08.toInt(), 0xFF0E1013.toInt(), 0xFF181B20.toInt())
+
+        // Tile geometry is tile-local [0,1]; the CPU subtracts the camera in double precision.
+        const val TILE_VS = """#version 300 es
+layout(location=0) in vec2 a_pos;
+uniform vec2 u_off; uniform float u_size; uniform float u_scale; uniform vec2 u_half; uniform float u_pad;
+out vec2 v_t;
+void main(){
+  vec2 t=a_pos+(a_pos-0.5)*2.0*u_pad;
+  v_t=t;
+  vec2 p=(u_off+t*u_size)*u_scale; gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0);
+}"""
+
+        const val TILE_FS = """#version 300 es
+precision highp float;
+in vec2 v_t; uniform vec4 u_color; uniform float u_clip; out vec4 o;
+void main(){
+  if(u_clip>0.5 && (v_t.x<0.0||v_t.y<0.0||v_t.x>1.0||v_t.y>1.0)) discard;
+  o=u_color;
+}"""
+
+        const val SPRITE_VS = """#version 300 es
+layout(location=0) in vec2 a_pos;
+uniform vec2 u_anchor; uniform float u_scale; uniform vec2 u_half; uniform vec2 u_off; uniform vec2 u_size;
+out vec2 v_uv;
+void main(){
+  vec2 s=floor(u_anchor*u_scale+u_half+0.5);
+  vec2 p=s+u_off+a_pos*u_size-u_half;
+  gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0);
+  v_uv=a_pos;
+}"""
+
+        const val SPRITE_FS = """#version 300 es
+precision mediump float;
+in vec2 v_uv; uniform sampler2D u_tex; out vec4 o;
+void main(){ o=texture(u_tex, v_uv); }"""
+
         const val MAP_VS = """#version 300 es
 layout(location=0) in vec2 a_pos;
 uniform vec2 u_center; uniform float u_scale; uniform vec2 u_half;
@@ -430,7 +738,7 @@ void main(){
         const val POINT_VS = """#version 300 es
 layout(location=0) in vec2 a_pos; layout(location=1) in float a_t; layout(location=2) in float a_show;
 uniform vec2 u_center; uniform float u_scale; uniform vec2 u_half;
-uniform float u_now, u_window, u_size;
+uniform float u_now, u_window, u_size, u_scrub;
 out float v_age; out float v_fresh;
 void main(){
   vec2 p=(a_pos-u_center)*u_scale;
@@ -441,7 +749,9 @@ void main(){
   // Recent strikes (under a minute old) are drawn a little larger and brighter.
   v_fresh=clamp(1.0-age/60.0,0.0,1.0);
   gl_PointSize=u_size*(1.0+0.5*v_fresh);
-  if(shown<0.0||age>u_window||age<-30.0) gl_Position=vec4(9.0,9.0,9.0,1.0);
+  // Live: a strike appears once its file has arrived. At a past frame: strikes up to that time.
+  bool hide = u_scrub>0.5 ? (age<0.0) : (shown<0.0||age<-30.0);
+  if(hide||age>u_window) gl_Position=vec4(9.0,9.0,9.0,1.0);
 }"""
 
         const val THUNDER_VS = """#version 300 es

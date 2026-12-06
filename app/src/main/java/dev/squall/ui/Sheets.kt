@@ -17,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -65,8 +66,15 @@ fun ProductSheet(vm: AppModel, onDismiss: () -> Unit) {
         SectionTitle("Product")
         Products.all.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-                row.forEach { p -> ProductCard(p, p == vm.product, Modifier.weight(1f)) { vm.selectProduct(p) } }
+                row.forEach { p ->
+                    val ok = vm.site?.tdwr != true || Products.tdwrSupports(p)
+                    ProductCard(p, p == vm.product, Modifier.weight(1f).alpha(if (ok) 1f else 0.35f), ok) { vm.selectProduct(p) }
+                }
             }
+        }
+        if (vm.site?.tdwr == true) {
+            Text("${vm.site?.icao} is an airport TDWR: reflectivity and velocity only, updated about every minute out to 55 miles.",
+                color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
         }
         if (vm.product.tilted) {
             SectionTitle("Elevation")
@@ -101,12 +109,12 @@ fun ProductSheet(vm: AppModel, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun ProductCard(p: Product, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun ProductCard(p: Product, selected: Boolean, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     Column(
         modifier.clip(RoundedCornerShape(12.dp))
             .background(if (selected) Accent.copy(alpha = 0.16f) else Color(0xFF18202A))
             .border(1.dp, if (selected) Accent else PanelLine, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick).padding(10.dp)
+            .clickable(enabled = enabled, onClick = onClick).padding(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(p.short, color = if (selected) Accent else Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
@@ -197,20 +205,25 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                     listOf(5, 10, 15, 30).forEach { m -> Chip("$m min", l.lightningMinutes == m) { vm.updateLayers(l.copy(lightningMinutes = m)) } }
                 }
             }
-            if (l.lightning) {
-                val uri = androidx.compose.ui.platform.LocalUriHandler.current
-                TextButton(onClick = { vm.cam?.let { uri.openUri(blitzortungUrl(it)) } }) {
-                    Text("Open Blitzortung's live map here", color = Accent)
-                }
-            }
             Toggle("Warnings", "Tornado, severe thunderstorm, flash flood and marine warnings from the NWS", l.warnings) { vm.updateLayers(l.copy(warnings = it)) }
             Toggle("Radar sites", null, l.sites) { vm.updateLayers(l.copy(sites = it)) }
+            if (l.sites) Toggle("Airport TDWR radars", "Short-range FAA radars near major airports", l.tdwr) { vm.updateLayers(l.copy(tdwr = it)) }
             Toggle("Range rings", "Every 50 km from the selected radar", l.rings) { vm.updateLayers(l.copy(rings = it)) }
 
             SectionTitle("Map")
-            Toggle("Cities", null, l.cities) { vm.updateLayers(l.copy(cities = it)) }
-            Toggle("Counties", null, l.counties) { vm.updateLayers(l.copy(counties = it)) }
-            Toggle("Highways", null, l.roads) { vm.updateLayers(l.copy(roads = it)) }
+            Toggle("Pure black background", "True black land for OLED screens", l.oled) { vm.updateLayers(l.copy(oled = it)) }
+            Text("Roads", color = Color.White, fontSize = 15.sp)
+            Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(2 to "All streets", 1 to "Main roads", 0 to "Off").forEach { (m, n) -> Chip(n, l.roadLevel == m) { vm.updateLayers(l.copy(roadLevel = m)) } }
+            }
+            Toggle("Place names", null, l.cities) { vm.updateLayers(l.copy(cities = it)) }
+            Toggle("Water and rivers", null, l.water) { vm.updateLayers(l.copy(water = it)) }
+            Toggle("Parks and forests", null, l.parks) { vm.updateLayers(l.copy(parks = it)) }
+            Toggle("Urban areas", null, l.urban) { vm.updateLayers(l.copy(urban = it)) }
+            Toggle("Airports", "Runways and airport codes", l.airports) { vm.updateLayers(l.copy(airports = it)) }
+            Toggle("Railways", null, l.rail) { vm.updateLayers(l.copy(rail = it)) }
+            Toggle("Buildings", "When zoomed in to street level", l.buildings) { vm.updateLayers(l.copy(buildings = it)) }
+            Toggle("County lines", null, l.counties) { vm.updateLayers(l.copy(counties = it)) }
 
             SectionTitle("Radar")
             Text("Live sweep", color = Color.White, fontSize = 15.sp)
@@ -247,7 +260,7 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                     "Lightning: NOAA GOES-19/GOES-18 Geostationary Lightning Mapper, polled every 10 s. GLM sees in-cloud and " +
                     "cloud-to-ground flashes from orbit; positions are good to a few km.\n" +
                     "Warnings: National Weather Service (api.weather.gov), checked every 15 s.\n" +
-                    "Map: Natural Earth and US Census boundaries.\n\n" +
+                    "Map: OpenFreeMap © OpenMapTiles, data © OpenStreetMap contributors. Natural Earth and US Census boundaries.\n\n" +
                     "Not for navigation or life-safety decisions. Follow official NWS warnings.",
                 color = TextDim, fontSize = 11.5.sp, lineHeight = 16.sp,
             )
@@ -277,6 +290,14 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 
 // ---------------------------------------------------------------- alerts
 
+/** "Expires in 23m", "Expires in 1h 05m" or "Expired". */
+fun expiresText(leftMs: Long): String = if (leftMs <= 0) "Expired" else "Expires in " + shortDuration(leftMs)
+
+fun shortDuration(ms: Long): String {
+    val m = ((ms + 59_999) / 60_000).toInt()
+    return if (m < 60) "${m}m" else "%dh %02dm".format(m / 60, m % 60)
+}
+
 @Composable
 fun AlertSheet(a: Alert, onDismiss: () -> Unit) {
     val fmt = remember { SimpleDateFormat("EEE h:mm a", Locale.US) }
@@ -286,7 +307,15 @@ fun AlertSheet(a: Alert, onDismiss: () -> Unit) {
             Spacer(Modifier.width(8.dp))
             Text(a.event, color = Color(a.argb), fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
-        if (a.expiresMs > 0) Text("Until ${fmt.format(Date(a.expiresMs))}", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+        if (a.expiresMs > 0) {
+            val now by produceState(System.currentTimeMillis()) { while (true) { value = System.currentTimeMillis(); kotlinx.coroutines.delay(5_000) } }
+            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Until ${fmt.format(Date(a.expiresMs))}", color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.width(8.dp))
+                val left = a.expiresMs - now
+                Text(expiresText(left), color = if (left < 10 * 60_000) Color(0xFFFFB74D) else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
         if (a.tags.isNotEmpty()) {
             Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 a.tags.take(3).forEach {

@@ -64,6 +64,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var loading by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null); private set
     var layers by mutableStateOf(loadLayers())
+
+    /** Vector-tile basemap; [tilesVersion] bumps as tiles arrive so labels recompose. */
+    val tiles = dev.squall.map.TileManager(app)
+    var tilesVersion by mutableStateOf(0)
     var loopCount by mutableStateOf(prefs.getInt("loopCount", 10)); private set
     var loopSpeed by mutableStateOf(prefs.getInt("loopSpeed", 2)) // 1..4
     var cam by mutableStateOf<Cam?>(null)
@@ -117,11 +121,17 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         site = s
         prefs.edit().putString("site", s.icao).apply()
         tiltInfo = emptyMap()
+        if (s.tdwr) {
+            // TDWRs only publish REF and VEL on three tilts.
+            if (!Products.tdwrSupports(product)) { product = Products.REF; prefs.edit().putString("product", "REF").apply() }
+            if (Products.TILTS.indexOf(tilt) >= Products.TDWR_TILTS) { tilt = Products.TILTS[0]; prefs.edit().putString("tilt", tilt).apply() }
+        }
         reloadRadar()
     }
 
     fun selectProduct(p: Product) {
         if (p == product) return
+        if (site?.tdwr == true && !Products.tdwrSupports(p)) return
         product = p
         prefs.edit().putString("product", p.short).apply()
         reloadRadar()
@@ -137,7 +147,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun stepTilt(dir: Int) {
         if (!product.tilted) return
         val i = Products.TILTS.indexOf(tilt) + dir
-        if (i in Products.TILTS.indices) selectTilt(Products.TILTS[i])
+        val max = if (site?.tdwr == true) Products.TDWR_TILTS else Products.TILTS.size
+        if (i in 0 until max) selectTilt(Products.TILTS[i])
     }
 
     fun setLoopLength(n: Int) {
@@ -147,23 +158,44 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateLayers(l: Layers) {
-        val windowChanged = l.lightningMinutes != layers.lightningMinutes
+        val old = layers
         layers = l
-        prefs.edit()
-            .putBoolean("counties", l.counties).putBoolean("roads", l.roads).putBoolean("cities", l.cities)
-            .putBoolean("sites", l.sites).putBoolean("lightning", l.lightning).putBoolean("warnings", l.warnings)
-            .putBoolean("rings", l.rings).putFloat("opacity", l.radarOpacity).putInt("lwin", l.lightningMinutes)
-            .putInt("loopSpeed", loopSpeed).apply()
-        if (windowChanged) { lightning.reset(); lightningAt = 0L; restartPolling() }
+        // Store only what the user changed, so untouched layers keep following the defaults.
+        val e = prefs.edit()
+        fun b(k: String, o: Boolean, n: Boolean) { if (o != n) e.putBoolean(k, n) }
+        b("cities", old.cities, l.cities); b("water", old.water, l.water); b("parks", old.parks, l.parks)
+        b("urban", old.urban, l.urban); b("airports", old.airports, l.airports); b("rail", old.rail, l.rail)
+        b("buildings", old.buildings, l.buildings); b("oled", old.oled, l.oled); b("tdwr", old.tdwr, l.tdwr)
+        b("sites", old.sites, l.sites); b("lightning", old.lightning, l.lightning); b("warnings", old.warnings, l.warnings)
+        b("rings", old.rings, l.rings); b("counties", old.counties, l.counties)
+        if (old.roadLevel != l.roadLevel) e.putInt("roadLevel", l.roadLevel)
+        if (old.radarOpacity != l.radarOpacity) e.putFloat("opacity", l.radarOpacity)
+        if (old.lightningMinutes != l.lightningMinutes) e.putInt("lwin", l.lightningMinutes)
+        e.putInt("loopSpeed", loopSpeed).apply()
+        if (old.lightningMinutes != l.lightningMinutes) { lightning.reset(); lightningAt = 0L; restartPolling() }
     }
 
-    private fun loadLayers() = Layers(
-        counties = prefs.getBoolean("counties", true), roads = prefs.getBoolean("roads", true),
-        cities = prefs.getBoolean("cities", true), sites = prefs.getBoolean("sites", true),
-        lightning = prefs.getBoolean("lightning", true), warnings = prefs.getBoolean("warnings", true),
-        rings = prefs.getBoolean("rings", false), radarOpacity = prefs.getFloat("opacity", 1f),
-        lightningMinutes = prefs.getInt("lwin", 15),
-    )
+    private fun loadLayers(): Layers {
+        // Version 2 changed the map defaults (roads, buildings, rail, parks off); earlier builds
+        // saved every layer whether or not it was touched, so drop those saved values once.
+        if (prefs.getInt("layersVersion", 1) < 2) {
+            prefs.edit().remove("roads").remove("roadLevel").remove("buildings").remove("rail").remove("parks")
+                .putInt("layersVersion", 2).apply()
+        }
+        val d = Layers()
+        return Layers(
+            counties = prefs.getBoolean("counties", d.counties),
+            roadLevel = prefs.getInt("roadLevel", d.roadLevel),
+            water = prefs.getBoolean("water", d.water), parks = prefs.getBoolean("parks", d.parks),
+            urban = prefs.getBoolean("urban", d.urban), airports = prefs.getBoolean("airports", d.airports),
+            rail = prefs.getBoolean("rail", d.rail), buildings = prefs.getBoolean("buildings", d.buildings),
+            oled = prefs.getBoolean("oled", d.oled), tdwr = prefs.getBoolean("tdwr", d.tdwr),
+            cities = prefs.getBoolean("cities", d.cities), sites = prefs.getBoolean("sites", d.sites),
+            lightning = prefs.getBoolean("lightning", d.lightning), warnings = prefs.getBoolean("warnings", d.warnings),
+            rings = prefs.getBoolean("rings", d.rings), radarOpacity = prefs.getFloat("opacity", d.radarOpacity),
+            lightningMinutes = prefs.getInt("lwin", d.lightningMinutes),
+        )
+    }
 
     // ---- Radar ----
 
@@ -180,7 +212,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private fun reloadRadar(resume: Boolean = false) {
         val s = site ?: return
         val p = product
-        val code = p.code(tilt)
+        val code = Products.l3Code(p, tilt, s.tdwr)
+        if (code == null) {
+            radarJob?.cancel(); liveJob?.cancel(); stopLoop()
+            frames = emptyList(); frameIndex = -1; live = null; sweep = null; liveAz = null; selKey = ""
+            error = "${s.icao} is a TDWR: reflectivity and velocity on the lowest three tilts only"
+            return
+        }
         val key = "${s.icao}/$code/$loopCount"
         radarJob?.cancel(); liveJob?.cancel()
         val reuse = resume && key == selKey && frames.isNotEmpty()
@@ -265,6 +303,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun startLive(s: Site, p: Product) {
+        // TDWR Level 2 uses a different gate layout; its Level 3 already updates every minute.
+        if (s.tdwr) return
         val enc = Level2.encodingFor(p.kind) ?: return
         if (!liveAllowed()) return
         val newest = frames.lastOrNull() ?: return
@@ -310,7 +350,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             val res = Products.TILTS.map { t ->
                 async {
                     t to runCatching {
-                        val refs = RadarFeed.latest(s.id3, p.code(t), 1)
+                        val code = Products.l3Code(p, t, s.tdwr) ?: return@runCatching null
+                        val refs = RadarFeed.latest(s.id3, code, 1)
                         refs.lastOrNull()?.takeIf { System.currentTimeMillis() - it.timeMs < 30 * 60_000L }?.let { RadarFeed.load(it, p).elevation }
                     }.getOrNull()
                 }
@@ -326,6 +367,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private fun startLoop() {
         if (displayFrames.size < 2) return
         playing = true
+        ensureHistory()
         loopJob = viewModelScope.launch {
             if (frameIndex !in displayFrames.indices || frameIndex == displayFrames.lastIndex) frameIndex = 0
             while (isActive) {
@@ -348,6 +390,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         stopLoop()
         lastScrubAt = System.currentTimeMillis()
         frameIndex = i.coerceIn(0, maxOf(0, displayFrames.lastIndex))
+        ensureHistory()
     }
 
     fun step(dir: Int) {
@@ -357,6 +400,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (f.isEmpty()) return
         val i = if (frameIndex in f.indices) frameIndex else f.lastIndex
         frameIndex = (i + dir).coerceIn(0, f.lastIndex)
+        ensureHistory()
     }
 
     // ---- Lightning, warnings, clock ----
@@ -417,6 +461,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 while (isActive) {
                     now = System.currentTimeMillis()
                     updateThunder()
+                    if (historyPolled > 0 && historyMs() == 0L) historyPolled = 0L
                     // Don't leave an old frame on screen: return to the latest after 90 s idle.
                     if (!playing && frameIndex != -1 && frameIndex != displayFrames.lastIndex && now - lastScrubAt > 90_000) frameIndex = -1
                     delay(1_000)
@@ -425,8 +470,39 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /**
+     * Extra lightning history so strikes can be shown at a past frame's time. Fetched only
+     * once the user scrubs or plays the loop, and kept for 10 minutes after that.
+     */
+    private fun historyMs(): Long {
+        val nowMs = System.currentTimeMillis()
+        if (!playing && nowMs - lastScrubAt > 10 * 60_000) return 0L
+        val oldest = frames.firstOrNull()?.timeMs ?: return 0L
+        // GOES lightning runs about 1 MB a minute on a stormy day: on mobile data, go back 30 min at most.
+        val cm = getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java)
+        val cap = if (cm?.isActiveNetworkMetered == false) 3 * 3_600_000L else 30 * 60_000L
+        return (nowMs - oldest + 60_000).coerceIn(0L, cap)
+    }
+
+    /** Time the map shows: a past frame's scan time while scrubbing or looping, else null (live). */
+    val viewTimeMs: Long?
+        get() {
+            val f = displayFrames
+            if (frameIndex !in f.indices || frameIndex == f.lastIndex) return null
+            return f[frameIndex].timeMs
+        }
+
+    private var historyPolled = 0L
+
+    /** Starts the history download right away when the loop is first used. */
+    private fun ensureHistory() {
+        if (!layers.lightning || historyPolled >= historyMs() - 120_000) return
+        historyPolled = historyMs()
+        viewModelScope.launch { pollLightning() }
+    }
+
     private suspend fun pollLightning() {
-        val window = layers.lightningMinutes * 60_000L
+        val window = layers.lightningMinutes * 60_000L + historyMs()
         // On a cold start show the last two minutes right away, then backfill the rest.
         if (lightningAt == 0L) pollLightning(minOf(window, 120_000L), cold = true)
         pollLightning(window, cold = lightningAt == 0L)
@@ -463,7 +539,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val loc = myLoc ?: run { nearest = null; return }
         val nowMs = System.currentTimeMillis()
         var best: Flash? = null; var bestD = Double.MAX_VALUE; var n5 = 0
+        val cut = nowMs - layers.lightningMinutes * 60_000L
         for (f in flashes) {
+            if (f.timeMs < cut) continue
             if (kotlin.math.abs(f.lat - loc.first) > 1.5 || kotlin.math.abs(f.lon - loc.second) > 2.0) continue
             val d = Earth.distanceKm(loc.first, loc.second, f.lat.toDouble(), f.lon.toDouble())
             if (d < 80 && nowMs - f.timeMs < 5 * 60_000) n5++
@@ -501,6 +579,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         return c
     }
 
+    /** Nearest full NEXRAD (TDWRs are short-range and lack dual-pol products). */
     fun nearestSite(lat: Double, lon: Double): Site? =
-        base?.sites?.minByOrNull { Earth.distanceKm(lat, lon, it.lat, it.lon) }
+        base?.sites?.filter { !it.tdwr }?.minByOrNull { Earth.distanceKm(lat, lon, it.lat, it.lon) }
 }

@@ -12,6 +12,6 @@ Weather radar and live lightning for Android.
 - NWS warning polygons, loops, and a point inspector
 - Updates itself from this page's releases
 
-Data: NOAA NEXRAD and GOES (via the NOAA Open Data program), National Weather Service, Natural Earth, US Census Bureau.
+Data: NOAA NEXRAD and GOES (via the NOAA Open Data program), National Weather Service, Natural Earth, US Census Bureau, OpenStreetMap contributors (tiles by OpenFreeMap).
 
 Not for navigation or life-safety decisions. Follow official NWS warnings.

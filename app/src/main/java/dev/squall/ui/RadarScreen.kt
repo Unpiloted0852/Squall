@@ -40,6 +40,7 @@ import dev.squall.gl.MapGLView
 import dev.squall.gl.MapListener
 import dev.squall.map.Cam
 import dev.squall.map.Earth
+import dev.squall.map.LabelKind
 import dev.squall.map.Merc
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -57,7 +58,7 @@ enum class Sheet { NONE, PRODUCTS, SITES, LAYERS }
 fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
     val base = vm.base
     if (base == null) {
-        Box(Modifier.fillMaxSize().background(Color(0xFF0B0F14)), Alignment.Center) { CircularProgressIndicator(color = Accent) }
+        Box(Modifier.fillMaxSize().background(Color.Black), Alignment.Center) { CircularProgressIndicator(color = Accent) }
         return
     }
     var sheet by remember { mutableStateOf(Sheet.NONE) }
@@ -69,7 +70,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
 
     var mapView by remember { mutableStateOf<MapGLView?>(null) }
 
-    Box(Modifier.fillMaxSize().background(Color(0xFF0B0F14))) {
+    Box(Modifier.fillMaxSize().background(if (vm.layers.oled) Color.Black else Color(0xFF0B0F14))) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -80,7 +81,8 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                     s != null -> Cam(s.wx, s.wy, 6.3, 1, 1, density)
                     else -> Cam(Merc.x(-97.0), Merc.y(38.0), 3.6, 1, 1, density)
                 }
-                MapGLView(ctx, base, init).also { v ->
+                MapGLView(ctx, base, vm.tiles, init).also { v ->
+                    vm.tiles.onChange = { v.requestRender(); vm.tilesVersion = vm.tiles.version }
                     v.listener = object : MapListener {
                         override fun onCamera(cam: Cam) { vm.cam = cam }
                         override fun onTap(x: Float, y: Float) {
@@ -105,6 +107,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             mv.renderer.keepKeys = vm.frames.map { it.key }.toSet()
             mv.renderer.layers = vm.layers
             mv.renderer.flashes = vm.flashBuf
+            mv.renderer.flashTimeMs = vm.viewTimeMs
             mv.renderer.alerts = vm.alertShapes
             mv.renderer.ringCenter = vm.site?.let { it.lat to it.lon }
             mv.requestRender()
@@ -117,7 +120,19 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
         val cam = vm.cam
         if (cam != null) {
             val sweepLine = frame?.takeIf { it.key.startsWith("live-") && vm.now - it.timeMs < 30_000 }?.let { f -> vm.liveAz?.let { Triple(f.lat to f.lon, it, f.maxRangeKm) } }
-            MapOverlay(base, cam, vm.site, vm.myLoc, vm.layers.cities, vm.layers.sites, inspect, hits, Modifier.fillMaxSize(), sweepLine)
+            val ly = vm.layers
+            val labels = remember(cam, vm.tilesVersion, ly) {
+                vm.tiles.labels(cam).filter {
+                    when (it.kind) {
+                        LabelKind.AIRPORT -> ly.airports
+                        LabelKind.SHIELD -> ly.roadLevel > 0
+                        else -> ly.cities
+                    }
+                }
+            }
+            MapOverlay(base, cam, vm.site, vm.myLoc, ly.cities, ly.sites, inspect, hits, Modifier.fillMaxSize(), sweepLine, labels, ly.tdwr) { m ->
+                mapView?.let { it.renderer.marks = m; it.requestRender() }
+            }
         }
 
         Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
@@ -137,7 +152,8 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
         }
 
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
+                Text("© OpenStreetMap", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.weight(1f).padding(start = 2.dp))
                 RoundButton(Icons.Default.MyLocation, "My location") {
                     onLocate()
                     vm.myLoc?.let { (la, lo) -> mapView?.setCamera(la, lo, maxOf(vm.cam?.zoom ?: 7.0, 7.0), true) }
@@ -248,16 +264,15 @@ private fun LightningChip(vm: AppModel) {
     val text = when {
         vm.lightningError || stale -> "Lightning feed delayed — retrying"
         vm.lightningAt == 0L -> "Loading lightning…"
-        n == null -> "No lightning within 50 mi · ${vm.flashes.size} flashes on map"
+        n == null -> "No lightning within 50 mi · ${vm.flashes.count { vm.now - it.timeMs < vm.layers.lightningMinutes * 60_000L }} flashes on map"
         else -> {
             val mi = n.distKm * 0.621371
             "Nearest strike %.0f mi %s · %s · %d in 5 min".format(mi, compass(n.bearing), ageText(n.ageMs), n.count5min)
         }
     }
     val hot = n != null && n.distKm * 0.621371 < 10 && n.ageMs < 10 * 60_000
-    val uri = androidx.compose.ui.platform.LocalUriHandler.current
     Row(
-        Modifier.clip(RoundedCornerShape(10.dp)).clickable { vm.cam?.let { uri.openUri(blitzortungUrl(it)) } }
+        Modifier.clip(RoundedCornerShape(10.dp))
             .background(if (hot) Color(0xE67A1A10) else Panel)
             .border(1.dp, if (hot) Color(0xFFFF6A3D) else PanelLine, RoundedCornerShape(10.dp))
             .padding(horizontal = 9.dp, vertical = 5.dp),
@@ -266,13 +281,8 @@ private fun LightningChip(vm: AppModel) {
         Icon(Icons.Default.Bolt, null, tint = if (hot) Color(0xFFFFD54A) else Color(0xFFFFC53D), modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(4.dp))
         Text(text, color = Color.White, fontSize = 11.5.sp)
-        Spacer(Modifier.width(5.dp))
-        Icon(Icons.Default.OpenInNew, "Open Blitzortung map", tint = TextDim, modifier = Modifier.size(13.dp))
     }
 }
-
-/** Blitzortung's own live map, opened in the browser at the current view. */
-fun blitzortungUrl(c: Cam) = "https://map.blitzortung.org/#%.2f/%.4f/%.4f".format(Locale.US, c.zoom, c.lat, c.lon)
 
 fun compass(b: Double): String = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")[(((b + 22.5) % 360) / 45).toInt()]
 
