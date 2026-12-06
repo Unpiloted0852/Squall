@@ -1,0 +1,2 @@
+- Now free software under the GPL-3.0
+- Separate build for F-Droid, without the built-in updater
