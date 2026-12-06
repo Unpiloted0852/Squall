@@ -274,6 +274,7 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                 "Radar: NOAA NEXRAD Level 3 (super-resolution) via the NOAA Open Data program on AWS, refreshed every 30 s.\n" +
                     "European radars: Deutscher Wetterdienst, Finnish Meteorological Institute, Danish Meteorological Institute, " +
                     "SMHI, Czech Hydrometeorological Institute and EUMETNET OPERA open data (CC BY 4.0), every 5–10 minutes.\n" +
+                    "Canadian radars: Environment and Climate Change Canada 1 km precipitation mosaic (Open Government Licence – Canada), every 6 minutes.\n" +
                     "Lightning: NOAA GOES-19/GOES-18 Geostationary Lightning Mapper, polled every 10 s. GLM sees in-cloud and " +
                     "cloud-to-ground flashes from orbit; positions are good to a few km.\n" +
                     "Warnings: National Weather Service (api.weather.gov), checked every 15 s.\n" +
@@ -402,6 +403,7 @@ fun StationSheet(vm: AppModel, s: Site, onSelect: () -> Unit, onDismiss: () -> U
             SectionTitle("Site")
             InfoRow("Location", "%.4f°, %.4f°".format(s.lat, s.lon))
             InfoRow("Elevation", "%.0f ft (%.0f m)".format(s.elevFt, s.elevFt * 0.3048))
+            if (s.network == dev.squall.data.Network.ECCC) InfoRow("Data", "ECCC 1 km precipitation mosaic, shown as reflectivity")
             vm.myLoc?.let { (la, lo) ->
                 val km = Earth.distanceKm(la, lo, s.lat, s.lon)
                 InfoRow("From you", "%.0f mi (%.0f km), %s".format(km / 1.609, km, compass(Earth.bearingDeg(la, lo, s.lat, s.lon))))

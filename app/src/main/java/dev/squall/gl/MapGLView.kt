@@ -66,7 +66,8 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
 
     private fun publish() {
         cy = cy.coerceIn(0.05, 0.95)
-        cx = cx.coerceIn(0.0, 1.0)
+        cx -= kotlin.math.floor(cx) // wrap around the world
+
         zoom = zoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
         val c = cam()
         renderer.cam = c
@@ -80,7 +81,8 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
     }
 
     fun setCamera(lat: Double, lon: Double, z: Double?, animate: Boolean) {
-        val tx = dev.squall.map.Merc.x(lon); val ty = dev.squall.map.Merc.y(lat)
+        // Head for the copy of the target nearest the current view, the short way round.
+        val tx = dev.squall.map.Merc.x(lon).let { it + kotlin.math.floor(cx - it + 0.5) }; val ty = dev.squall.map.Merc.y(lat)
         val tz = z ?: zoom
         stopMotion()
         if (!animate || width == 0) { cx = tx; cy = ty; zoom = tz; publish(); return }

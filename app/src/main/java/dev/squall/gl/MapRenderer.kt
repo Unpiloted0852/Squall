@@ -141,11 +141,22 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
 
     override fun onDrawFrame(gl: GL10?) {
         val c = cam
-        val ly = layers
-        val pal = if (ly.oled) OLED else SLATE
+        val pal = if (layers.oled) OLED else SLATE
         glClearColor(((pal.water shr 16) and 0xFF) / 255f, ((pal.water shr 8) and 0xFF) / 255f, (pal.water and 0xFF) / 255f, 1f)
         glClearStencil(0)
         glClear(GL_COLOR_BUFFER_BIT or GL_STENCIL_BUFFER_BIT)
+        // The world repeats east and west: draw each copy that reaches the screen.
+        val left = kotlin.math.floor(c.toWorldX(0f)).toInt()
+        val right = kotlin.math.floor(c.toWorldX(c.width.toFloat())).toInt()
+        for (k in left..right) drawWorld(c.copy(cx = c.cx - k))
+        measureFrom?.let { drawMeasure(c, it) }
+        marks?.let { drawMarks(c, it) }
+    }
+
+    /** One copy of the map, with [c] shifted so this copy lands in the right place. */
+    private fun drawWorld(c: Cam) {
+        val ly = layers
+        val pal = if (ly.oled) OLED else SLATE
         val d = c.density
 
         // Base map fills.
@@ -198,8 +209,6 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         drawRange(c)
         if (ly.warnings) drawAlerts(c)
         if (ly.lightning) drawFlashes(c, ly.lightningMinutes)
-        measureFrom?.let { drawMeasure(c, it) }
-        marks?.let { drawMarks(c, it) }
     }
 
     /** A line from the start to the screen centre and a circle of that radius around the start. */
@@ -208,7 +217,9 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         val endLat = c.lat; val endLon = c.lon
         val rKm = dev.squall.map.Earth.distanceKm(la, lo, endLat, endLon)
         val pts = FloatArray(4 + 181 * 4)
-        pts[0] = Merc.x(lo).toFloat(); pts[1] = Merc.y(la).toFloat(); pts[2] = c.cx.toFloat(); pts[3] = c.cy.toFloat()
+        // Use the copy of the start point nearest the centre.
+        val shift = kotlin.math.floor(c.cx - Merc.x(lo) + 0.5).toFloat()
+        pts[0] = Merc.x(lo).toFloat() + shift; pts[1] = Merc.y(la).toFloat(); pts[2] = c.cx.toFloat(); pts[3] = c.cy.toFloat()
         var k = 4
         val p1 = Math.toRadians(la); val dr = rKm / dev.squall.map.Earth.R
         var px = 0f; var py = 0f
@@ -216,7 +227,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
             val br = Math.toRadians(i * 2.0)
             val p2 = Math.asin(Math.sin(p1) * Math.cos(dr) + Math.cos(p1) * Math.sin(dr) * Math.cos(br))
             val l2 = Math.toRadians(lo) + Math.atan2(Math.sin(br) * Math.sin(dr) * Math.cos(p1), Math.cos(dr) - Math.sin(p1) * Math.sin(p2))
-            val x = Merc.x(Math.toDegrees(l2)).toFloat(); val y = Merc.y(Math.toDegrees(p2)).toFloat()
+            val x = Merc.x(Math.toDegrees(l2)).toFloat() + shift; val y = Merc.y(Math.toDegrees(p2)).toFloat()
             if (i > 0) { pts[k++] = px; pts[k++] = py; pts[k++] = x; pts[k++] = y }
             px = x; py = y
         }
@@ -261,7 +272,8 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
             val s = ps.sprite
             val tex = spriteTex[s] ?: uploadSprite(s)
             glBindTexture(GL_TEXTURE_2D, tex)
-            glUniform2f(locAnchor, (ps.wx - c.cx).toFloat(), (ps.wy - c.cy).toFloat())
+            val dx = (ps.wx - c.cx).let { it - kotlin.math.floor(it + 0.5) }
+            glUniform2f(locAnchor, dx.toFloat(), (ps.wy - c.cy).toFloat())
             glUniform2f(locOff, s.ox.toFloat(), s.oy.toFloat())
             glUniform2f(locSize, s.bmp.width.toFloat(), s.bmp.height.toFloat())
             glUniform1f(locAlpha, ps.alpha)
@@ -318,7 +330,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         glUniform1f(glGetUniformLocation(tileProg, "u_size"), t.size.toFloat())
         if (t != slot.id) {
             glEnable(GL_SCISSOR_TEST)
-            val x0 = c.toScreenX(slot.id.wx); val x1 = c.toScreenX(slot.id.wx + slot.id.size)
+            val x0 = c.toScreenXRaw(slot.id.wx); val x1 = c.toScreenXRaw(slot.id.wx + slot.id.size)
             val y0 = c.toScreenY(slot.id.wy); val y1 = c.toScreenY(slot.id.wy + slot.id.size)
             val sx = floor(x0).toInt(); val sy = floor(h - y1).toInt()
             glScissor(sx, sy, ceil(x1).toInt() - sx, ceil(h - y0).toInt() - sy)

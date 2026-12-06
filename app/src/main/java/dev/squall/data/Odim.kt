@@ -12,6 +12,7 @@ enum class Network(val credit: String) {
     NEXRAD("NOAA"), TDWR("NOAA"),
     DWD("Deutscher Wetterdienst"), FMI("Finnish Meteorological Institute"), DMI("Danish Meteorological Institute"),
     SMHI("SMHI"), CHMI("Czech Hydrometeorological Institute"), OPERA("EUMETNET OPERA"),
+    ECCC("Environment and Climate Change Canada"),
 }
 
 /** Countries whose radars come through EUMETNET OPERA's open data cache. */
@@ -25,6 +26,7 @@ val Site.network: Network
         "SE" -> Network.SMHI
         "CZ" -> Network.CHMI
         in OPERA_COUNTRIES -> Network.OPERA
+        "CA" -> Network.ECCC
         else -> Network.NEXRAD
     } else if (tdwr) Network.TDWR else Network.NEXRAD
 
@@ -35,7 +37,7 @@ object Odim {
     private const val MS_TO_KT = 1.943844f
 
     /** Display range used to quantise each product into 8-bit levels (2..255). */
-    private fun range(kind: ProductKind): Pair<Float, Float> = when (kind) {
+    internal fun range(kind: ProductKind): Pair<Float, Float> = when (kind) {
         ProductKind.REF -> -32f to 94.5f
         ProductKind.VEL -> -140f to 140f
         ProductKind.CC -> 0.2f to 1.05f
@@ -151,6 +153,8 @@ object OdimFeed {
         // OPERA carries reflectivity and velocity; the Dutch volumes also include dual-pol.
         Network.OPERA -> p.kind == ProductKind.REF || p.kind == ProductKind.VEL ||
             (s.icao.startsWith("NL") && (p.kind == ProductKind.CC || p.kind == ProductKind.ZDR))
+        // Canada: reflectivity only, from ECCC's mosaic.
+        Network.ECCC -> p.kind == ProductKind.REF
         else -> true
     }
 
@@ -172,6 +176,7 @@ object OdimFeed {
             Network.DMI -> volumeRefs(s, p, tilt, Dmi.list(s, p))
             Network.CHMI -> volumeRefs(s, p, tilt, Chmi.list(s, p))
             Network.OPERA -> Opera.list(s, p, tilt)
+            Network.ECCC -> if (tilt == 0) Eccc.times(30).map { FrameRef("eccc|${s.icao}|$it", it) } else emptyList()
             else -> emptyList()
         }
     }
@@ -181,16 +186,29 @@ object OdimFeed {
         val f = when {
             ref.key.startsWith("dwd|") -> Dwd.load(ref, p)
             ref.key.startsWith("opera|") -> Opera.load(ref, p)
+            ref.key.startsWith("eccc|") -> loadEccc(ref, p)
             else -> Volume.load(ref, p)
         }
         synchronized(cache) { cache[ref.key] = f }
         return f
     }
 
+    /** Set by the app so Canadian frames can find their site from the key. */
+    @Volatile var siteLookup: (String) -> Site? = { null }
+    /** Turns PNG bytes into ARGB pixels; Android supplies BitmapFactory. */
+    @Volatile var decodePng: (ByteArray) -> IntArray? = { null }
+
+    private suspend fun loadEccc(ref: FrameRef, p: Product): RadarFrame = withContext(Dispatchers.IO) {
+        val s = siteLookup(ref.key.split('|')[1]) ?: error("Unknown radar")
+        val px = decodePng(Net.bytes(Eccc.mapUrl(s, ref.timeMs))) ?: error("Couldn't read the radar image")
+        withContext(Dispatchers.Default) { Eccc.frame(ref.key, s, ref.timeMs, px, p) }
+    }
+
     /** How often new scans are worth looking for. */
     fun pollMs(s: Site, tilt: Int) = when {
         s.network == Network.DWD && tilt > 0 -> 120_000L
         s.network == Network.CHMI -> 120_000L
+        s.network == Network.ECCC -> 120_000L
         else -> 60_000L
     }
 

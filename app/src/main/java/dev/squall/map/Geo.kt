@@ -3,6 +3,7 @@ package dev.squall.map
 import android.content.Context
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.floor
 import kotlin.math.PI
 import kotlin.math.asin
 import kotlin.math.atan
@@ -23,7 +24,7 @@ object Merc {
         val l = Math.toRadians(lat.coerceIn(-85.0, 85.0))
         return (1.0 - ln(tan(l) + 1.0 / cos(l)) / PI) / 2.0
     }
-    fun lon(x: Double) = x * 360.0 - 180.0
+    fun lon(x: Double) = (x - floor(x)) * 360.0 - 180.0
     fun lat(y: Double) = Math.toDegrees(atan(sinh(PI * (1.0 - 2.0 * y))))
 }
 
@@ -58,7 +59,14 @@ data class Cam(
     val width: Int, val height: Int, val density: Float,
 ) {
     val scale: Double get() = 256.0 * density * 2.0.pow(zoom)
-    fun toScreenX(wx: Double) = ((wx - cx) * scale + width / 2.0).toFloat()
+    /** Screen x of the copy of [wx] nearest the centre: the world repeats east and west. */
+    fun toScreenX(wx: Double): Float {
+        var dx = wx - cx
+        dx -= floor(dx + 0.5)
+        return (dx * scale + width / 2.0).toFloat()
+    }
+    /** Screen x without wrapping, for drawing one particular copy of the world. */
+    fun toScreenXRaw(wx: Double) = ((wx - cx) * scale + width / 2.0).toFloat()
     fun toScreenY(wy: Double) = ((wy - cy) * scale + height / 2.0).toFloat()
     fun toWorldX(sx: Float) = cx + (sx - width / 2.0) / scale
     fun toWorldY(sy: Float) = cy + (sy - height / 2.0) / scale

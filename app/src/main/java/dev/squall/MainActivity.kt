@@ -40,6 +40,13 @@ class MainActivity : ComponentActivity() {
         // Keep the screen awake while Squall is in front.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         vm.onAlertWatch = { setAlertWatch(it) }
+        val appCtx = applicationContext
+        dev.squall.data.OdimFeed.siteLookup = { id -> dev.squall.map.BaseMap.load(appCtx).sites.firstOrNull { it.icao == id } }
+        dev.squall.data.OdimFeed.decodePng = { b ->
+            android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)?.let { bm ->
+                IntArray(bm.width * bm.height).also { bm.getPixels(it, 0, bm.width, 0, 0, bm.width, bm.height); bm.recycle() }
+            }
+        }
         vm.onFollow = { startLocation() }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Color(0xFF0B0F14), surface = Color(0xFF10151C))) {
