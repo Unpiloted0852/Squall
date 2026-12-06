@@ -206,8 +206,11 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                 }
             }
             Toggle("Warnings", "Tornado, severe thunderstorm, flash flood and marine warnings from the NWS", l.warnings) { vm.updateLayers(l.copy(warnings = it)) }
-            Toggle("Radar sites", null, l.sites) { vm.updateLayers(l.copy(sites = it)) }
-            if (l.sites) Toggle("Airport TDWR radars", "Short-range FAA radars near major airports", l.tdwr) { vm.updateLayers(l.copy(tdwr = it)) }
+            Text("Radar sites", color = Color.White, fontSize = 15.sp)
+            Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(2 to "All", 1 to "Selected only", 0 to "Hidden").forEach { (m, n) -> Chip(n, l.siteMode == m) { vm.updateLayers(l.copy(siteMode = m)) } }
+            }
+            if (l.siteMode == 2) Toggle("Airport TDWR radars", "Short-range FAA radars near major airports", l.tdwr) { vm.updateLayers(l.copy(tdwr = it)) }
             Toggle("Range rings", "Every 50 km from the selected radar", l.rings) { vm.updateLayers(l.copy(rings = it)) }
 
             SectionTitle("Map")

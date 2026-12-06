@@ -54,6 +54,9 @@ val TextDim = Color(0xFF9AA4B2)
 
 enum class Sheet { NONE, PRODUCTS, SITES, LAYERS }
 
+/** Map tools: a fixed centre crosshair that reads values, or a ruler from a start point to the centre. */
+enum class Tool { NONE, INSPECT, MEASURE }
+
 @Composable
 fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
     val base = vm.base
@@ -64,6 +67,8 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
     var sheet by remember { mutableStateOf(Sheet.NONE) }
     var alertShown by remember { mutableStateOf<Alert?>(null) }
     var inspect by remember { mutableStateOf<Offset?>(null) }
+    var tool by remember { mutableStateOf(Tool.NONE) }
+    var measureFrom by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     val hits = remember { SiteHits() }
     val density = LocalDensity.current.density
     val frame = vm.current
@@ -86,9 +91,18 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                     v.listener = object : MapListener {
                         override fun onCamera(cam: Cam) { vm.cam = cam }
                         override fun onTap(x: Float, y: Float) {
+                            val c = vm.cam ?: return
+                            if (tool == Tool.MEASURE) {
+                                // Snap to your location or the radar when the tap is anywhere near them.
+                                val snap = 48 * density
+                                fun near(la: Double, lo: Double) = kotlin.math.hypot(c.toScreenX(Merc.x(lo)) - x, c.toScreenY(Merc.y(la)) - y)
+                                val cands = listOfNotNull(vm.myLoc, vm.site?.let { it.lat to it.lon })
+                                    .map { it to near(it.first, it.second) }.filter { it.second <= snap }
+                                measureFrom = cands.minByOrNull { it.second }?.first ?: (Merc.lat(c.toWorldY(y)) to Merc.lon(c.toWorldX(x)))
+                                return
+                            }
                             if (inspect != null) { inspect = null; return }
                             hits.list.firstOrNull { it.first.contains(x, y) }?.let { vm.selectSite(it.second); return }
-                            val c = vm.cam ?: return
                             if (vm.layers.warnings) vm.alertAt(Merc.lat(c.toWorldY(y)), Merc.lon(c.toWorldX(x)))?.let { alertShown = it }
                         }
                         override fun onInspect(x: Float, y: Float) { inspect = Offset(x, y - 56 * density) }
@@ -115,6 +129,10 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
         }
         // Lightning ages with time even when nothing else changes.
         LaunchedEffect(mv, vm.now) { mv?.requestRender(); mv?.animateIfNeeded() }
+        LaunchedEffect(mv, tool, measureFrom) {
+            mv?.renderer?.measureFrom = if (tool == Tool.MEASURE) measureFrom else null
+            mv?.requestRender()
+        }
         LaunchedEffect(Unit) { snapshotFlow { vm.cam }.collect { c -> if (c != null) vm.saveCamera(c) } }
 
         val cam = vm.cam
@@ -130,7 +148,13 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                     }
                 }
             }
-            MapOverlay(base, cam, vm.site, vm.myLoc, ly.cities, ly.sites, inspect, hits, Modifier.fillMaxSize(), sweepLine, labels, ly.tdwr) { m ->
+            val centre = Offset(cam.width / 2f, cam.height / 2f)
+            MapOverlay(
+                base, cam, vm.site, vm.myLoc, ly.cities, ly.siteMode, if (tool != Tool.NONE) centre else inspect, hits,
+                Modifier.fillMaxSize(), sweepLine, labels, ly.tdwr,
+                radarAt = vm.site?.takeIf { vm.product.kind == ProductKind.VEL && tool != Tool.MEASURE && (tool == Tool.INSPECT || inspect != null) }
+                    ?.let { Offset(cam.toScreenX(it.wx), cam.toScreenY(it.wy)) },
+            ) { m ->
                 mapView?.let { it.renderer.marks = m; it.requestRender() }
             }
         }
@@ -141,22 +165,37 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
                     LightningChip(vm)
-                    ThunderChip(vm)
                     vm.error?.let { ErrorChip(it) { vm.refresh() } }
                 }
             }
-            AnimatedVisibility(inspect != null && cam != null, enter = fadeIn(), exit = fadeOut()) {
-                val p = inspect
-                if (p != null && cam != null) InspectorCard(vm, frame, cam, p) { inspect = null }
+            val point = if (tool == Tool.INSPECT && cam != null) Offset(cam.width / 2f, cam.height / 2f) else inspect
+            AnimatedVisibility(tool != Tool.MEASURE && point != null && cam != null, enter = fadeIn(), exit = fadeOut()) {
+                if (point != null && cam != null) InspectorCard(vm, frame, cam, point) { inspect = null; tool = Tool.NONE }
+            }
+            AnimatedVisibility(tool == Tool.MEASURE && cam != null, enter = fadeIn(), exit = fadeOut()) {
+                if (cam != null) MeasureCard(measureFrom, cam, frame, vm.site) { tool = Tool.NONE }
             }
         }
 
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
                 Text("© OpenStreetMap", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.weight(1f).padding(start = 2.dp))
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RoundButton(Icons.Default.Colorize, "Inspect", active = tool == Tool.INSPECT) {
+                    inspect = null
+                    tool = if (tool == Tool.INSPECT) Tool.NONE else Tool.INSPECT
+                }
+                RoundButton(Icons.Default.Straighten, "Measure", active = tool == Tool.MEASURE) {
+                    inspect = null
+                    if (tool == Tool.MEASURE) tool = Tool.NONE else {
+                        tool = Tool.MEASURE
+                        measureFrom = vm.myLoc ?: vm.cam?.let { it.lat to it.lon }
+                    }
+                }
                 RoundButton(Icons.Default.MyLocation, "My location") {
                     onLocate()
                     vm.myLoc?.let { (la, lo) -> mapView?.setCamera(la, lo, maxOf(vm.cam?.zoom ?: 7.0, 7.0), true) }
+                }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -235,24 +274,6 @@ private fun StatusBar(vm: AppModel, frame: RadarFrame?, onSite: () -> Unit, onPr
             }
         }
         if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Accent, trackColor = Color.Transparent)
-    }
-}
-
-/** Countdown to the next thunder front reaching your location. */
-@Composable
-private fun ThunderChip(vm: AppModel) {
-    val t = vm.thunder ?: return
-    val mi = t.distKm * 0.621371
-    val text = if (t.etaMs > 0) "Thunder reaching you in ${(t.etaMs + 999) / 1000}s · strike %.1f mi %s".format(mi, compass(t.bearing))
-    else "Thunder reaching you now · strike %.1f mi %s".format(mi, compass(t.bearing))
-    Row(
-        Modifier.padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xE6142436))
-            .border(1.dp, Color(0xFF8FC6FF), RoundedCornerShape(10.dp)).padding(horizontal = 9.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Default.GraphicEq, null, tint = Color(0xFFB8DCFF), modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(text, color = Color.White, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
     }
 }
 
@@ -351,11 +372,42 @@ private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset,
 // ---------------------------------------------------------------- bottom
 
 @Composable
-private fun RoundButton(icon: ImageVector, desc: String, onClick: () -> Unit) {
+private fun RoundButton(icon: ImageVector, desc: String, active: Boolean = false, onClick: () -> Unit) {
     Box(
-        Modifier.size(46.dp).clip(CircleShape).background(Panel).border(1.dp, PanelLine, CircleShape).clickable(onClick = onClick),
+        Modifier.size(46.dp).clip(CircleShape).background(if (active) Accent else Panel)
+            .border(1.dp, if (active) Accent else PanelLine, CircleShape).clickable(onClick = onClick),
         Alignment.Center,
-    ) { Icon(icon, desc, tint = Color.White, modifier = Modifier.size(22.dp)) }
+    ) { Icon(icon, desc, tint = if (active) Color(0xFF0B0F14) else Color.White, modifier = Modifier.size(22.dp)) }
+}
+
+/** Distance and bearing from the start point to the centre crosshair. */
+@Composable
+private fun MeasureCard(from: Pair<Double, Double>?, cam: Cam, frame: RadarFrame?, site: dev.squall.map.Site?, onClose: () -> Unit) {
+    Column(
+        Modifier.padding(top = 6.dp).fillMaxWidth().blockMap().clip(RoundedCornerShape(14.dp)).background(Panel)
+            .border(1.dp, PanelLine, RoundedCornerShape(14.dp)).padding(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Straighten, null, tint = Color(0xFFFFD54A), modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                if (from == null) Text("Tap the map to set a start point", color = Color.White, fontSize = 15.sp)
+                else {
+                    val km = Earth.distanceKm(from.first, from.second, cam.lat, cam.lon)
+                    val brg = Earth.bearingDeg(from.first, from.second, cam.lat, cam.lon)
+                    Text("%.1f mi  ·  %.1f nm  ·  %.1f km".format(km * 0.621371, km / 1.852, km), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    // Centred on the radar: rough height of the current beam at this range.
+                    if (site != null && frame != null && from.first == site.lat && from.second == site.lon) {
+                        val slant = km / kotlin.math.cos(Math.toRadians(frame.elevation.toDouble()))
+                        val ft = (Earth.beamHeightKm(slant, frame.elevation.toDouble()) * 3280.84 + frame.heightFt).toInt()
+                        Text("%.1f° beam at this range: about %,d ft MSL".format(frame.elevation, ft), color = Color(0xFFFFD54A), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text("Bearing %03.0f° %s  ·  tap to move the start, pan to move the end".format(brg, compass(brg)), color = TextDim, fontSize = 11.5.sp)
+                }
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Close, "Close", tint = TextDim) }
+        }
+    }
 }
 
 @Composable

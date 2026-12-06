@@ -42,7 +42,8 @@ fun MapOverlay(
     selected: Site?,
     myLoc: Pair<Double, Double>?,
     showCities: Boolean,
-    showSites: Boolean,
+    /** 0 hidden, 1 selected radar only, 2 all. */
+    siteMode: Int,
     inspect: Offset?,
     hits: SiteHits,
     modifier: Modifier = Modifier,
@@ -51,13 +52,15 @@ fun MapOverlay(
     /** Place, airport and route labels from the vector tiles, best first. */
     tileLabels: List<TileLabel> = emptyList(),
     showTdwr: Boolean = true,
+    /** Screen position of the radar, to draw a tail from the crosshair pointing at it (velocity). */
+    radarAt: Offset? = null,
     publish: (MapMarks) -> Unit,
 ) {
     val d = cam.density
     val paints = remember(d) { OverlayPaints(d) }
-    val marks = remember(cam, selected, myLoc, showCities, showSites, sweep, tileLabels, showTdwr) {
+    val marks = remember(cam, selected, myLoc, showCities, siteMode, sweep, tileLabels, showTdwr) {
         Layout(cam, paints, hits).run {
-            build(base, selected, myLoc, showCities, showSites, tileLabels, showTdwr)
+            build(base, selected, myLoc, showCities, siteMode, tileLabels, showTdwr)
             MapMarks(out, sweep?.let { sweepLine(it) })
         }
     }
@@ -73,6 +76,29 @@ fun MapOverlay(
             c.drawLine(x + 6 * d, y, x + 24 * d, y, paints.cross)
             c.drawLine(x, y - 24 * d, x, y - 6 * d, paints.cross)
             c.drawLine(x, y + 6 * d, x, y + 24 * d, paints.cross)
+            // Tail toward the radar: velocity is measured along this line (toward/away from it).
+            radarAt?.let { r ->
+                val dx = r.x - x; val dy = r.y - y
+                val len = kotlin.math.hypot(dx, dy)
+                if (len > 16 * d) {
+                    val ux = dx / len; val uy = dy / len
+                    val end = minOf(len, 64 * d)
+                    val x0 = x + ux * 14 * d; val y0 = y + uy * 14 * d
+                    val x1 = x + ux * end; val y1 = y + uy * end
+                    c.drawLine(x0, y0, x1, y1, paints.tailHalo)
+                    c.drawLine(x0, y0, x1, y1, paints.tail)
+                    // Arrowhead at the far end, pointing at the radar.
+                    val a = 6 * d
+                    val px = -uy; val py = ux
+                    val path = android.graphics.Path().apply {
+                        moveTo(x1 + ux * a, y1 + uy * a)
+                        lineTo(x1 - ux * a * 0.2f + px * a * 0.7f, y1 - uy * a * 0.2f + py * a * 0.7f)
+                        lineTo(x1 - ux * a * 0.2f - px * a * 0.7f, y1 - uy * a * 0.2f - py * a * 0.7f)
+                        close()
+                    }
+                    c.drawPath(path, paints.tailHead)
+                }
+            }
         }
     }
 }
@@ -122,7 +148,10 @@ private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits
         return x >= -m && y >= -m && x <= w + m && y <= h + m
     }
 
-    fun build(base: BaseMap, selected: Site?, myLoc: Pair<Double, Double>?, showCities: Boolean, showSites: Boolean, tileLabels: List<TileLabel>, showTdwr: Boolean) {
+    fun build(
+        base: BaseMap, selected: Site?, myLoc: Pair<Double, Double>?, showCities: Boolean, siteMode: Int,
+        tileLabels: List<TileLabel>, showTdwr: Boolean,
+    ) {
         // My location.
         myLoc?.let { (la, lo) ->
             val wx = Merc.x(lo); val wy = Merc.y(la)
@@ -137,9 +166,9 @@ private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits
 
         // Radar sites: selected first so it always gets its label; others give way on overlap.
         hits.list.clear()
-        if (showSites) {
+        if (siteMode > 0) {
             val labelled = cam.zoom >= 4.6
-            val ordered = base.sites.filter { showTdwr || !it.tdwr || it.icao == selected?.icao }
+            val ordered = base.sites.filter { if (siteMode == 1) it.icao == selected?.icao else showTdwr || !it.tdwr || it.icao == selected?.icao }
                 .sortedWith(compareByDescending<Site> { it.icao == selected?.icao }.thenBy { it.tdwr })
             for (s in ordered) {
                 if (!onScreen(s.wx, s.wy, 40f)) continue
@@ -299,6 +328,9 @@ private class OverlayPaints(private val d: Float) {
     }
     val cross = p(0xFFFFFFFF, style = Paint.Style.STROKE, stroke = 1.6f)
     val crossHalo = p(0x66000000, style = Paint.Style.STROKE, stroke = 4f)
+    val tail = p(0xFF2DD4BF, style = Paint.Style.STROKE, stroke = 2f).apply { strokeCap = Paint.Cap.ROUND }
+    val tailHalo = p(0x80000000, style = Paint.Style.STROKE, stroke = 4.5f).apply { strokeCap = Paint.Cap.ROUND }
+    val tailHead = p(0xFF2DD4BF)
     private val halos = HashMap<Paint, Paint>()
     fun halo(src: Paint) = halos.getOrPut(src) {
         Paint(src).apply { style = Paint.Style.STROKE; strokeWidth = 3f * d; color = 0xD00B0F14.toInt(); strokeJoin = Paint.Join.ROUND }

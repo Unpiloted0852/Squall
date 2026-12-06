@@ -41,14 +41,12 @@ import kotlinx.coroutines.withContext
 
 class NearestFlash(val distKm: Double, val bearing: Double, val ageMs: Long, val count5min: Int)
 
-/** A thunder front heading your way: strike distance/bearing and time until the sound arrives. */
-class Thunder(val distKm: Double, val bearing: Double, val etaMs: Long) {
-    companion object {
-        /** Speed of sound near the ground (about 20 °C). */
-        const val SOUND_KM_PER_S = 0.343
-        /** Thunder is rarely heard beyond about 10 miles. */
-        const val AUDIBLE_KM = 16.0
-    }
+/** Thunder fronts drawn on the map expand at the speed of sound out to audible range. */
+object Thunder {
+    /** Speed of sound near the ground (about 20 °C). */
+    const val SOUND_KM_PER_S = 0.343
+    /** Thunder is rarely heard beyond about 10 miles. */
+    const val AUDIBLE_KM = 16.0
 }
 
 class AppModel(app: Application) : AndroidViewModel(app) {
@@ -78,6 +76,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var lightningError by mutableStateOf(false); private set
     var nearest by mutableStateOf<NearestFlash?>(null); private set
     var alerts by mutableStateOf<List<Alert>>(emptyList()); private set
+
     var alertShapes by mutableStateOf<List<AlertShape>>(emptyList()); private set
     var tiltInfo by mutableStateOf<Map<String, Float?>>(emptyMap()); private set
     var now by mutableStateOf(System.currentTimeMillis()); private set
@@ -166,7 +165,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         b("cities", old.cities, l.cities); b("water", old.water, l.water); b("parks", old.parks, l.parks)
         b("urban", old.urban, l.urban); b("airports", old.airports, l.airports); b("rail", old.rail, l.rail)
         b("buildings", old.buildings, l.buildings); b("oled", old.oled, l.oled); b("tdwr", old.tdwr, l.tdwr)
-        b("sites", old.sites, l.sites); b("lightning", old.lightning, l.lightning); b("warnings", old.warnings, l.warnings)
+        if (old.siteMode != l.siteMode) e.putInt("siteMode", l.siteMode); b("lightning", old.lightning, l.lightning); b("warnings", old.warnings, l.warnings)
         b("rings", old.rings, l.rings); b("counties", old.counties, l.counties)
         if (old.roadLevel != l.roadLevel) e.putInt("roadLevel", l.roadLevel)
         if (old.radarOpacity != l.radarOpacity) e.putFloat("opacity", l.radarOpacity)
@@ -190,7 +189,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             urban = prefs.getBoolean("urban", d.urban), airports = prefs.getBoolean("airports", d.airports),
             rail = prefs.getBoolean("rail", d.rail), buildings = prefs.getBoolean("buildings", d.buildings),
             oled = prefs.getBoolean("oled", d.oled), tdwr = prefs.getBoolean("tdwr", d.tdwr),
-            cities = prefs.getBoolean("cities", d.cities), sites = prefs.getBoolean("sites", d.sites),
+            cities = prefs.getBoolean("cities", d.cities), siteMode = prefs.getInt("siteMode", if (prefs.getBoolean("sites", true)) d.siteMode else 0),
             lightning = prefs.getBoolean("lightning", d.lightning), warnings = prefs.getBoolean("warnings", d.warnings),
             rings = prefs.getBoolean("rings", d.rings), radarOpacity = prefs.getFloat("opacity", d.radarOpacity),
             lightningMinutes = prefs.getInt("lwin", d.lightningMinutes),
@@ -418,25 +417,6 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         stopLoop()
     }
 
-    /** The next thunder front due to reach you, if any. */
-    var thunder by mutableStateOf<Thunder?>(null); private set
-
-    private fun updateThunder() {
-        val loc = myLoc
-        if (loc == null || !layers.lightning) { thunder = null; return }
-        val nowMs = System.currentTimeMillis()
-        var best: Thunder? = null
-        for (f in flashes) {
-            if (kotlin.math.abs(f.lat - loc.first) > 0.2 || kotlin.math.abs(f.lon - loc.second) > 0.25) continue
-            val d = Earth.distanceKm(loc.first, loc.second, f.lat.toDouble(), f.lon.toDouble())
-            if (d > Thunder.AUDIBLE_KM) continue
-            val arrive = f.timeMs + (d / Thunder.SOUND_KM_PER_S * 1000).toLong()
-            val eta = arrive - nowMs
-            if (eta < -4_000) continue // already passed
-            if (best == null || eta < best.etaMs) best = Thunder(d, Earth.bearingDeg(loc.first, loc.second, f.lat.toDouble(), f.lon.toDouble()), eta)
-        }
-        thunder = best
-    }
 
     private fun restartPolling() {
         pollJobs.forEach { it.cancel() }
@@ -460,7 +440,6 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch {
                 while (isActive) {
                     now = System.currentTimeMillis()
-                    updateThunder()
                     if (historyPolled > 0 && historyMs() == 0L) historyPolled = 0L
                     // Don't leave an old frame on screen: return to the latest after 90 s idle.
                     if (!playing && frameIndex != -1 && frameIndex != displayFrames.lastIndex && now - lastScrubAt > 90_000) frameIndex = -1

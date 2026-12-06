@@ -36,7 +36,8 @@ data class Layers(
     /** Pure black land for OLED screens instead of dark slate. */
     val oled: Boolean = true,
     val cities: Boolean = true,
-    val sites: Boolean = true,
+    /** Radar site markers: 0 hidden, 1 selected radar only, 2 all. */
+    val siteMode: Int = 2,
     val tdwr: Boolean = true,
     val lightning: Boolean = true,
     val warnings: Boolean = true,
@@ -71,6 +72,9 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
     @Volatile var alerts: List<AlertShape> = emptyList()
     @Volatile var ringCenter: Pair<Double, Double>? = null
     @Volatile var marks: MapMarks? = null
+    /** Measuring: start point (lat, lon); the end is always the screen centre. */
+    @Volatile var measureFrom: Pair<Double, Double>? = null
+    private var measureVbo = 0
 
     private var spriteProg = 0
     private val spriteTex = object : LinkedHashMap<Sprite, Int>(256, 0.75f, true) {}
@@ -109,6 +113,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         spriteProg = program(SPRITE_VS, SPRITE_FS)
         spriteTex.clear()
         sweepVbo = IntArray(1).also { glGenBuffers(1, it, 0) }[0]
+        measureVbo = IntArray(1).also { glGenBuffers(1, it, 0) }[0]
         unitQuad = vbo(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 0f, 1f, 1f, 0f, 1f), 2).id
         val sb = IntArray(1); glGetIntegerv(GL_STENCIL_BITS, sb, 0); stencil = sb[0] > 0
         gpuTiles.clear(); gpuTileSrc.clear()
@@ -187,7 +192,33 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         if (ly.rings) drawRings(c)
         if (ly.warnings) drawAlerts(c)
         if (ly.lightning) drawFlashes(c, ly.lightningMinutes)
+        measureFrom?.let { drawMeasure(c, it) }
         marks?.let { drawMarks(c, it) }
+    }
+
+    /** A line from the start to the screen centre and a circle of that radius around the start. */
+    private fun drawMeasure(c: Cam, from: Pair<Double, Double>) {
+        val (la, lo) = from
+        val endLat = c.lat; val endLon = c.lon
+        val rKm = dev.squall.map.Earth.distanceKm(la, lo, endLat, endLon)
+        val pts = FloatArray(4 + 181 * 4)
+        pts[0] = Merc.x(lo).toFloat(); pts[1] = Merc.y(la).toFloat(); pts[2] = c.cx.toFloat(); pts[3] = c.cy.toFloat()
+        var k = 4
+        val p1 = Math.toRadians(la); val dr = rKm / dev.squall.map.Earth.R
+        var px = 0f; var py = 0f
+        for (i in 0..180) {
+            val br = Math.toRadians(i * 2.0)
+            val p2 = Math.asin(Math.sin(p1) * Math.cos(dr) + Math.cos(p1) * Math.sin(dr) * Math.cos(br))
+            val l2 = Math.toRadians(lo) + Math.atan2(Math.sin(br) * Math.sin(dr) * Math.cos(p1), Math.cos(dr) - Math.sin(p1) * Math.sin(p2))
+            val x = Merc.x(Math.toDegrees(l2)).toFloat(); val y = Merc.y(Math.toDegrees(p2)).toFloat()
+            if (i > 0) { pts[k++] = px; pts[k++] = py; pts[k++] = x; pts[k++] = y }
+            px = x; py = y
+        }
+        glUseProgram(mapProg); setCam(mapProg, c)
+        glBindBuffer(GL_ARRAY_BUFFER, measureVbo)
+        glBufferData(GL_ARRAY_BUFFER, k * 4, fb(pts, k), GL_DYNAMIC_DRAW)
+        line(3.5f * c.density); drawArr(Vbo(measureVbo, k / 2), GL_LINES, 0x99000000.toInt())
+        line(1.8f * c.density); drawArr(Vbo(measureVbo, k / 2), GL_LINES, 0xFFFFD54A.toInt())
     }
 
     // ---- Labels and markers ----
