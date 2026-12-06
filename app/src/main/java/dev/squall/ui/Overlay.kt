@@ -94,10 +94,8 @@ fun MapOverlay(
                     }
                     val x0 = x + ux * 14 * d; val y0 = y + uy * 14 * d
                     val x1 = x + ux * end; val y1 = y + uy * end
-                    c.drawLine(x0, y0, x1, y1, paints.tailHalo)
-                    c.drawLine(x0, y0, x1, y1, line)
                     // Arrowhead at the far end, pointing at the radar.
-                    val a = 6 * d
+                    val a = 8 * d
                     val px = -uy; val py = ux
                     val path = android.graphics.Path().apply {
                         moveTo(x1 + ux * a, y1 + uy * a)
@@ -105,6 +103,10 @@ fun MapOverlay(
                         lineTo(x1 - ux * a * 0.2f - px * a * 0.7f, y1 - uy * a * 0.2f - py * a * 0.7f)
                         close()
                     }
+                    // Dark outline under the shaft and the head alike, so both stand out on any echo.
+                    c.drawLine(x0, y0, x1, y1, paints.tailHalo)
+                    c.drawPath(path, paints.tailHeadHalo)
+                    c.drawLine(x0, y0, x1, y1, line)
                     c.drawPath(path, head)
                 }
             }
@@ -356,6 +358,7 @@ class OverlayPaints(private val d: Float, val siteScale: Float = 1f) {
     val crossHalo = p(0x66000000, style = Paint.Style.STROKE, stroke = 4f)
     val tail = p(0xFF2DD4BF, style = Paint.Style.STROKE, stroke = 2f).apply { strokeCap = Paint.Cap.ROUND }
     val tailHalo = p(0x80000000, style = Paint.Style.STROKE, stroke = 4.5f).apply { strokeCap = Paint.Cap.ROUND }
+    val tailHeadHalo = p(0x80000000, style = Paint.Style.FILL_AND_STROKE, stroke = 2.5f).apply { strokeJoin = Paint.Join.ROUND }
     val tailHead = p(0xFF2DD4BF)
     val tailIn = p(0xFF22C55E, style = Paint.Style.STROKE, stroke = 2.5f).apply { strokeCap = Paint.Cap.ROUND }
     val tailInHead = p(0xFF22C55E)
