@@ -1,0 +1,2 @@
+- Now called Squall Radar
+- Fixed the Check for updates button
