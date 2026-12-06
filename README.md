@@ -1,4 +1,4 @@
-# Squall
+# Squall Radar
 
 Weather radar and live lightning for Android.
 
@@ -21,4 +21,4 @@ Not for navigation or life-safety decisions. Follow official NWS warnings.
 
 ## License
 
-Squall is free software under the [GNU General Public License v3.0](LICENSE).
+Squall Radar is free software under the [GNU General Public License v3.0](LICENSE).

@@ -24,5 +24,5 @@ if ! git diff --quiet version.properties; then
 fi
 git tag "v$VERSION"
 git push -q origin HEAD "v$VERSION"
-gh release create "v$VERSION" "$OUT" --repo Unpiloted0852/Squall --title "Squall v$VERSION" --notes "${NOTES:-Squall v$VERSION}"
+gh release create "v$VERSION" "$OUT" --repo Unpiloted0852/Squall --title "Squall Radar v$VERSION" --notes "${NOTES:-Squall Radar v$VERSION}"
 echo "Published v$VERSION"

@@ -358,11 +358,11 @@ private fun AboutSection() {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     var auto by remember { mutableStateOf(dev.squall.Updater.autoCheckEnabled(ctx)) }
-    Text("Squall v${dev.squall.BuildConfig.VERSION_NAME}", color = Color.White, fontSize = 15.sp)
+    Text("Squall Radar v${dev.squall.BuildConfig.VERSION_NAME}", color = Color.White, fontSize = 15.sp)
     if (dev.squall.BuildConfig.UPDATES_ENABLED) {
         Toggle("Check for updates automatically", null, auto) { auto = it; dev.squall.Updater.setAutoCheck(ctx, it) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { (ctx as? android.app.Activity)?.let { dev.squall.Updater.checkNow(it) } }) {
+            OutlinedButton(onClick = { ctx.findActivity()?.let { dev.squall.Updater.checkNow(it) } }) {
                 Text("Check for updates", color = Color.White)
             }
             Button(onClick = { uri.openUri(dev.squall.BuildConfig.DONATE_URL) }, colors = ButtonDefaults.buttonColors(containerColor = Accent)) {
@@ -456,4 +456,11 @@ private fun InfoRow(k: String, v: String) {
         Text(k, color = TextDim, fontSize = 13.sp, modifier = Modifier.weight(0.45f))
         Text(v, color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(0.55f))
     }
+}
+
+/** Sheets wrap the context, so look through the wrappers for the Activity. */
+private tailrec fun android.content.Context.findActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

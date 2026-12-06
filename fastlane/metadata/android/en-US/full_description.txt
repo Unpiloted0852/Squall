@@ -1,4 +1,4 @@
-<p>Squall is a fast, full-resolution weather radar with live lightning.</p>
+<p>Squall Radar is a fast, full-resolution weather radar with live lightning.</p>
 
 <ul>
 <li>NEXRAD radar at full resolution, with a live sweep a few seconds behind the radar</li>

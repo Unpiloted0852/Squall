@@ -14,7 +14,7 @@
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="Squall"
+        android:label="Squall Radar"
         android:supportsRtl="true"
         android:theme="@style/Theme.Squall">
         <activity
