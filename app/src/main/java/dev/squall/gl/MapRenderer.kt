@@ -73,6 +73,8 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
     @Volatile var flashTimeMs: Long? = null
     @Volatile var alerts: List<AlertShape> = emptyList()
     @Volatile var ringCenter: Pair<Double, Double>? = null
+    /** Radar (lat, lon) and the range its data reaches, in km. */
+    @Volatile var rangeCircle: Triple<Double, Double, Double>? = null
     @Volatile var marks: MapMarks? = null
     /** Measuring: start point (lat, lon); the end is always the screen centre. */
     @Volatile var measureFrom: Pair<Double, Double>? = null
@@ -100,6 +102,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
     private var alertVbo = 0; private var alertSrc: List<AlertShape>? = null
     private var alertRanges = listOf<Triple<Int, Int, Int>>() // first, count, argb
     private var ringVbo = 0; private var ringCount = 0; private var ringSrc: Pair<Double, Double>? = null
+    private var rangeVbo = 0; private var rangeCount = 0; private var rangeSrc: Triple<Double, Double, Double>? = null
 
     private class GpuFrame(val data: Int, val idx: Int, val pal: Int)
     private val gpuFrames = HashMap<String, GpuFrame>()
@@ -124,9 +127,9 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         land = vbo(base.land.verts, 2); lakes = vbo(base.lakes.verts, 2)
         coast = vbo(base.coast.verts, 2); countries = vbo(base.countries.verts, 2); states = vbo(base.states.verts, 2)
         counties = vbo(base.counties.verts, 2); roads = vbo(base.roads.verts, 2)
-        val ids = IntArray(4); glGenBuffers(4, ids, 0)
-        radarQuad = ids[0]; flashVbo = ids[1]; alertVbo = ids[2]; ringVbo = ids[3]
-        gpuFrames.clear(); flashSrc = null; alertSrc = null; ringSrc = null
+        val ids = IntArray(5); glGenBuffers(5, ids, 0)
+        radarQuad = ids[0]; flashVbo = ids[1]; alertVbo = ids[2]; ringVbo = ids[3]; rangeVbo = ids[4]
+        gpuFrames.clear(); flashSrc = null; alertSrc = null; ringSrc = null; rangeSrc = null
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
     }
@@ -192,6 +195,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         line(1.8f * d * 0.7f); drawArr(countries, GL_LINES, 0xFFB0B8C4.toInt())
 
         if (ly.rings) drawRings(c)
+        drawRange(c)
         if (ly.warnings) drawAlerts(c)
         if (ly.lightning) drawFlashes(c, ly.lightningMinutes)
         measureFrom?.let { drawMeasure(c, it) }
@@ -559,6 +563,37 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         glUseProgram(mapProg); setCam(mapProg, c)
         line(c.density * 0.8f)
         drawArr(Vbo(ringVbo, ringCount), GL_LINES, 0x66A0B4C8)
+    }
+
+    /** Great-circle circle at the radar's data range. */
+    private fun drawRange(c: Cam) {
+        val rc = rangeCircle ?: return
+        if (rc != rangeSrc) {
+            rangeSrc = rc
+            val (lat, lon, km) = rc
+            val d = km / 6371.0
+            val p1 = Math.toRadians(lat); val l1 = Math.toRadians(lon)
+            val pts = ArrayList<Float>()
+            var px = 0.0; var py = 0.0
+            for (i in 0..240) {
+                val b = Math.toRadians(i * 1.5)
+                val p2 = Math.asin(kotlin.math.sin(p1) * cos(d) + cos(p1) * kotlin.math.sin(d) * cos(b))
+                val l2 = l1 + Math.atan2(kotlin.math.sin(b) * kotlin.math.sin(d) * cos(p1), cos(d) - kotlin.math.sin(p1) * kotlin.math.sin(p2))
+                val x = Merc.x(Math.toDegrees(l2)); val y = Merc.y(Math.toDegrees(p2))
+                if (i > 0) { pts += px.toFloat(); pts += py.toFloat(); pts += x.toFloat(); pts += y.toFloat() }
+                px = x; py = y
+            }
+            val arr = pts.toFloatArray()
+            glBindBuffer(GL_ARRAY_BUFFER, rangeVbo)
+            glBufferData(GL_ARRAY_BUFFER, arr.size * 4, fb(arr), GL_STATIC_DRAW)
+            rangeCount = arr.size / 2
+        }
+        glUseProgram(mapProg); setCam(mapProg, c)
+        // Dark casing under a light line so it reads over both map and echo.
+        line(c.density * 1.3f)
+        drawArr(Vbo(rangeVbo, rangeCount), GL_LINES, 0x70000000)
+        line(c.density * 0.65f)
+        drawArr(Vbo(rangeVbo, rangeCount), GL_LINES, 0xC8E6EDF5.toInt())
     }
 
     private fun drawAlerts(c: Cam) {

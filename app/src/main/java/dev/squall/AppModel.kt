@@ -18,6 +18,8 @@ import dev.squall.data.Level2
 import dev.squall.data.Product
 import dev.squall.data.Products
 import dev.squall.data.RadarFeed
+import dev.squall.data.OdimFeed
+import dev.squall.data.international
 import dev.squall.data.RadarFrame
 import dev.squall.gl.AlertShape
 import dev.squall.gl.FlashBuf
@@ -133,6 +135,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         site = s
         prefs.edit().putString("site", s.icao).apply()
         tiltInfo = emptyMap()
+        if (!supports(s, product)) { product = Products.REF; prefs.edit().putString("product", "REF").apply() }
         if (s.tdwr) {
             // TDWRs only publish REF and VEL on three tilts.
             if (!Products.tdwrSupports(product)) { product = Products.REF; prefs.edit().putString("product", "REF").apply() }
@@ -143,10 +146,17 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun selectProduct(p: Product) {
         if (p == product) return
-        if (site?.tdwr == true && !Products.tdwrSupports(p)) return
+        site?.let { if (!supports(it, p)) return }
         product = p
         prefs.edit().putString("product", p.short).apply()
         reloadRadar()
+    }
+
+    /** Whether [s] publishes product [p]. */
+    fun supports(s: Site, p: Product) = when {
+        s.international -> OdimFeed.supports(s, p)
+        s.tdwr -> Products.tdwrSupports(p)
+        else -> true
     }
 
     fun selectTilt(t: String) {
@@ -225,7 +235,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private fun reloadRadar(resume: Boolean = false) {
         val s = site ?: return
         val p = product
-        val code = Products.l3Code(p, tilt, s.tdwr)
+        val intl = s.international
+        val ti = Products.TILTS.indexOf(tilt).coerceAtLeast(0)
+        val code = if (intl) "${p.short}$ti".takeIf { OdimFeed.supports(s, p) } else Products.l3Code(p, tilt, s.tdwr)
+        if (code == null && intl) {
+            radarJob?.cancel(); liveJob?.cancel(); stopLoop()
+            frames = emptyList(); frameIndex = -1; live = null; sweep = null; liveAz = null; selKey = ""
+            error = "${s.icao} doesn't publish ${p.name.lowercase()}"
+            return
+        }
         if (code == null) {
             radarJob?.cancel(); liveJob?.cancel(); stopLoop()
             frames = emptyList(); frameIndex = -1; live = null; sweep = null; liveAz = null; selKey = ""
@@ -241,29 +259,35 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             frames = emptyList(); frameIndex = -1
             live = null; sweep = null; liveAz = null
         }
+        val latestRefs: suspend (Int) -> List<FrameRef> =
+            if (intl) { n -> OdimFeed.latest(s, p, ti, n) } else { n -> RadarFeed.latest(s.id3, code, n) }
+        val sinceRefs: suspend (FrameRef?) -> List<FrameRef> =
+            if (intl) { a -> OdimFeed.since(s, p, ti, a) } else { a -> RadarFeed.since(s.id3, code, a) }
+        val loadRef: suspend (FrameRef) -> RadarFrame =
+            if (intl) { r -> OdimFeed.load(r, p) } else { r -> RadarFeed.load(r, p) }
         radarJob = viewModelScope.launch {
             try {
                 if (!reuse) {
                     loading = true; error = null
-                    val refs = RadarFeed.latest(s.id3, code, loopCount)
+                    val refs = latestRefs(loopCount)
                     if (refs.isEmpty()) { error = if (tilt == "N0" || !p.tilted) "No data from ${s.icao} today — radar may be down" else "No ${p.short} data at this tilt"; loading = false; return@launch }
                     // Newest first so the map fills in immediately, then the loop history.
-                    val newest = RadarFeed.load(refs.last(), p)
+                    val newest = loadRef(refs.last())
                     frames = listOf(newest)
                     noteTilt(newest)
                     startLive(s, p)
                     val gate = Semaphore(3)
                     val older = refs.dropLast(1).map { r ->
-                        async { gate.withPermit { runCatching { RadarFeed.load(r, p) }.getOrNull() } }
+                        async { gate.withPermit { runCatching { loadRef(r) }.getOrNull() } }
                     }.awaitAll().filterNotNull()
                     frames = (older + newest).sortedBy { it.timeMs }
                     loading = false
                 } else startLive(s, p)
                 var last: FrameRef? = frames.lastOrNull()?.let { FrameRef(it.key, it.timeMs) }
                 while (isActive) {
-                    val fresh = runCatching { RadarFeed.since(s.id3, code, last) }.getOrDefault(emptyList())
+                    val fresh = runCatching { sinceRefs(last) }.getOrDefault(emptyList())
                     for (r in fresh) {
-                        val f = runCatching { RadarFeed.load(r, p) }.getOrNull() ?: continue
+                        val f = runCatching { loadRef(r) }.getOrNull() ?: continue
                         val wasLatest = frameIndex !in displayFrames.indices || frameIndex == displayFrames.lastIndex
                         frames = (frames + f).sortedBy { it.timeMs }.takeLast(loopCount)
                         if (!playing && wasLatest) frameIndex = -1
@@ -274,7 +298,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     }
                     // Level 3 lands ~25 s after each sweep ends; check often. The live sweep
                     // already shows the newest data, so Level 3 only feeds the loop then.
-                    delay(if (liveJob?.isActive == true) 15_000 else 6_000)
+                    delay(if (intl) OdimFeed.pollMs(s, ti) else if (liveJob?.isActive == true) 15_000 else 6_000)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -317,7 +341,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     private fun startLive(s: Site, p: Product) {
         // TDWR Level 2 uses a different gate layout; its Level 3 already updates every minute.
-        if (s.tdwr) return
+        if (s.tdwr || s.international) return
         val enc = Level2.encodingFor(p.kind) ?: return
         if (!liveAllowed()) return
         val newest = frames.lastOrNull() ?: return
@@ -363,6 +387,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             val res = Products.TILTS.map { t ->
                 async {
                     t to runCatching {
+                        if (s.international) {
+                            val i = Products.TILTS.indexOf(t)
+                            val refs = OdimFeed.latest(s, p, i, 1)
+                            return@runCatching refs.lastOrNull()?.takeIf { System.currentTimeMillis() - it.timeMs < 30 * 60_000L }?.let { OdimFeed.load(it, p).elevation }
+                        }
                         val code = Products.l3Code(p, t, s.tdwr) ?: return@runCatching null
                         val refs = RadarFeed.latest(s.id3, code, 1)
                         refs.lastOrNull()?.takeIf { System.currentTimeMillis() - it.timeMs < 30 * 60_000L }?.let { RadarFeed.load(it, p).elevation }
@@ -570,6 +599,23 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             j = i
         }
         return c
+    }
+
+    private var pickNearest = false
+
+    /** The location button: switch to the radar nearest to where you are, now and again on the next fresh fix. */
+    fun pickNearestRadar() {
+        pickNearest = true
+        myLoc?.let { (la, lo) -> nearestSite(la, lo)?.let(::selectSite) }
+    }
+
+    /** Called with each location fix. */
+    fun onFix() {
+        if (pickNearest) {
+            pickNearest = false
+            myLoc?.let { (la, lo) -> nearestSite(la, lo)?.let(::selectSite) }
+        }
+        updateNearest()
     }
 
     /** Nearest full NEXRAD (TDWRs are short-range and lack dual-pol products). */

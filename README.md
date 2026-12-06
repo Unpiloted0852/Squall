@@ -8,12 +8,13 @@ Weather radar and live lightning for Android.
 
 - NEXRAD radar at full resolution, with a live sweep a few seconds behind the radar
 - Reflectivity, velocity, dual-pol, VIL and echo tops at every tilt
+- European radars from more than 20 countries, including Germany, France, the Netherlands, Spain, Poland and the Nordic countries
 - Live lightning with real-time thunder fronts
 - NWS warning polygons, with optional alerts for warnings at your location
 - Loops, a point inspector and a distance tool
 - Follow-me mode and full screen
 - Updates itself from this page's releases
 
-Data: NOAA NEXRAD and GOES (via the NOAA Open Data program), National Weather Service, Natural Earth, US Census Bureau, OpenStreetMap contributors (tiles by OpenFreeMap).
+Data: NOAA NEXRAD and GOES (via the NOAA Open Data program), National Weather Service, Deutscher Wetterdienst, Finnish Meteorological Institute, SMHI, Danish Meteorological Institute, Czech Hydrometeorological Institute, EUMETNET OPERA, Natural Earth, US Census Bureau, OpenStreetMap contributors (tiles by OpenFreeMap).
 
 Not for navigation or life-safety decisions. Follow official NWS warnings.

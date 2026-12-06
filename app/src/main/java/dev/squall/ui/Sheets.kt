@@ -31,6 +31,8 @@ import dev.squall.data.Alert
 import dev.squall.data.Product
 import dev.squall.data.ProductKind
 import dev.squall.data.Products
+import dev.squall.data.international
+import dev.squall.data.network
 import dev.squall.map.Earth
 import dev.squall.map.Site
 import java.text.SimpleDateFormat
@@ -67,7 +69,7 @@ fun ProductSheet(vm: AppModel, onDismiss: () -> Unit) {
         Products.all.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
                 row.forEach { p ->
-                    val ok = vm.site?.tdwr != true || Products.tdwrSupports(p)
+                    val ok = vm.site?.let { vm.supports(it, p) } ?: true
                     ProductCard(p, p == vm.product, Modifier.weight(1f).alpha(if (ok) 1f else 0.35f), ok) { vm.selectProduct(p) }
                 }
             }
@@ -101,7 +103,8 @@ fun ProductSheet(vm: AppModel, onDismiss: () -> Unit) {
                 }
             }
             Text(
-                "Only the lowest tilts carry velocity at many sites. A dash means NOAA has no recent data for that tilt.",
+                if (vm.site?.international == true) "A dash means the radar has no recent data for that tilt."
+                else "Only the lowest tilts carry velocity at many sites. A dash means NOAA has no recent data for that tilt.",
                 color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp),
             )
         }
@@ -269,6 +272,8 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
             SectionTitle("Data")
             Text(
                 "Radar: NOAA NEXRAD Level 3 (super-resolution) via the NOAA Open Data program on AWS, refreshed every 30 s.\n" +
+                    "European radars: Deutscher Wetterdienst, Finnish Meteorological Institute, Danish Meteorological Institute, " +
+                    "SMHI, Czech Hydrometeorological Institute and EUMETNET OPERA open data (CC BY 4.0), every 5–10 minutes.\n" +
                     "Lightning: NOAA GOES-19/GOES-18 Geostationary Lightning Mapper, polled every 10 s. GLM sees in-cloud and " +
                     "cloud-to-ground flashes from orbit; positions are good to a few km.\n" +
                     "Warnings: National Weather Service (api.weather.gov), checked every 15 s.\n" +
@@ -367,5 +372,86 @@ private fun AboutSection() {
         Button(onClick = { uri.openUri(dev.squall.BuildConfig.DONATE_URL) }, colors = ButtonDefaults.buttonColors(containerColor = Accent)) {
             Text("☕ Donate", color = Color(0xFF0B0F14))
         }
+    }
+}
+
+// ---------------------------------------------------------------- station details
+
+/** Long-press on a radar: site facts and, for US radars, the NWS engineering status. */
+@Composable
+fun StationSheet(vm: AppModel, s: Site, onSelect: () -> Unit, onDismiss: () -> Unit) {
+    val us = !s.international
+    val info by produceState<Result<List<dev.squall.data.RadarInfo.Section>>?>(null, s.icao) {
+        if (us) value = runCatching { dev.squall.data.RadarInfo.load(s.icao) }
+    }
+    val notes by produceState<List<dev.squall.data.RadarInfo.Message>?>(null, s.icao) {
+        if (us) value = runCatching { dev.squall.data.RadarInfo.freeText(s.icao) }.getOrNull() ?: emptyList()
+    }
+    val frame = vm.current?.takeIf { vm.site?.icao == s.icao }
+    BaseSheet(onDismiss) {
+        Text(s.icao, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(
+            listOf(if (s.state.isNotEmpty()) "${s.name}, ${s.state}" else s.name,
+                when { s.tdwr -> "TDWR"; us -> "WSR-88D (NEXRAD)"; else -> s.network.credit }).joinToString(" · "),
+            color = TextDim, fontSize = 13.sp,
+        )
+        if (vm.site?.icao != s.icao) {
+            TextButton(onClick = onSelect, contentPadding = PaddingValues(0.dp)) { Text("Show this radar", color = Accent) }
+        }
+        Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+            SectionTitle("Site")
+            InfoRow("Location", "%.4f°, %.4f°".format(s.lat, s.lon))
+            InfoRow("Elevation", "%.0f ft (%.0f m)".format(s.elevFt, s.elevFt * 0.3048))
+            vm.myLoc?.let { (la, lo) ->
+                val km = Earth.distanceKm(la, lo, s.lat, s.lon)
+                InfoRow("From you", "%.0f mi (%.0f km), %s".format(km / 1.609, km, compass(Earth.bearingDeg(la, lo, s.lat, s.lon))))
+            }
+            if (frame != null) {
+                SectionTitle("Current scan")
+                InfoRow("Product", frame.product.name)
+                InfoRow("Tilt", "%.1f°".format(frame.elevation))
+                InfoRow("Range", "%.0f mi (%.0f km)".format(frame.maxRangeKm / 1.609, frame.maxRangeKm))
+                if (frame.vcp > 0) InfoRow("VCP", frame.vcp.toString())
+                InfoRow("Scan time", SimpleDateFormat("h:mm:ss a", Locale.US).format(Date(frame.timeMs)))
+            }
+            if (us) {
+                SectionTitle("Free text messages")
+                val n = notes
+                when {
+                    n == null -> Text("Loading…", color = TextDim, fontSize = 13.sp)
+                    n.isEmpty() -> Text("None in the last 30 days.", color = TextDim, fontSize = 13.sp)
+                    else -> n.forEach { m ->
+                        Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF1A222C)).padding(10.dp)) {
+                            Text(SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(m.timeMs)), color = TextDim, fontSize = 11.5.sp)
+                            Spacer(Modifier.height(3.dp))
+                            Text(m.text, color = Color.White, fontSize = 13.sp, fontFamily = FontFamily.Monospace, lineHeight = 17.sp)
+                        }
+                    }
+                }
+            }
+            when {
+                !us -> {}
+                info == null -> Row(Modifier.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(16.dp), color = Accent, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp)); Text("Loading NWS status…", color = TextDim, fontSize = 13.sp)
+                }
+                info!!.isFailure -> Text("NWS status isn't available right now.", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp))
+                else -> {
+                    info!!.getOrThrow().forEach { sec ->
+                        SectionTitle(sec.title)
+                        sec.rows.forEach { (k, v) -> InfoRow(k, v) }
+                    }
+                    Text("Source: National Weather Service (api.weather.gov)", color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 12.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(k: String, v: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(k, color = TextDim, fontSize = 13.sp, modifier = Modifier.weight(0.45f))
+        Text(v, color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(0.55f))
     }
 }

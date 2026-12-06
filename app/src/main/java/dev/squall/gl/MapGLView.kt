@@ -22,6 +22,8 @@ interface MapListener {
     fun onTap(x: Float, y: Float)
     fun onInspect(x: Float, y: Float)
     fun onDoubleTap(x: Float, y: Float)
+    /** Long press; return true when it was used (e.g. on a radar), so no readout starts. */
+    fun onLongPressAt(x: Float, y: Float): Boolean = false
     /** The user dragged the map. */
     fun onUserPan() {}
 }
@@ -141,7 +143,7 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
         }
     }
 
-    private val gestures = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
+    private val gestures: GestureDetector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean { stopMotion(); return true }
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
@@ -160,12 +162,44 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
             return true
         }
 
-        override fun onDoubleTap(e: MotionEvent): Boolean { listener?.onDoubleTap(e.x, e.y); return true }
+        override fun onDoubleTap(e: MotionEvent): Boolean = true
+
+        // Second tap: a quick release toggles full screen; holding and sliding zooms
+        // (down zooms in, up zooms out), centred where the finger went down.
+        override fun onDoubleTapEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    qzY = e.y; qzX = e.x; qzLastY = e.y; quickZooming = false; secondTap = true
+                    // A long press would stop the detector passing on moves; this gesture lasts until the finger lifts.
+                    gestures.setIsLongpressEnabled(false)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!quickZooming && kotlin.math.abs(e.y - qzY) > 10 * density) { quickZooming = true; qzLastY = e.y }
+                    if (quickZooming) {
+                        // Relative steps, so reversing direction responds at once even after hitting a zoom limit.
+                        val z = zoom + (e.y - qzLastY) / (110 * density)
+                        qzLastY = e.y
+                        if (lockCenter) zoomAround(width / 2f, height / 2f, z) else zoomAround(qzX, qzY, z)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    // A held second touch that never moved isn't a double-tap either.
+                    if (!quickZooming && e.eventTime - e.downTime < 400) listener?.onDoubleTap(e.x, e.y)
+                    quickZooming = false; secondTap = false; gestures.setIsLongpressEnabled(true)
+                }
+                MotionEvent.ACTION_CANCEL -> { quickZooming = false; secondTap = false; gestures.setIsLongpressEnabled(true) }
+            }
+            return true
+        }
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean { listener?.onTap(e.x, e.y); return true }
 
         override fun onLongPress(e: MotionEvent) {
-            if (scaling) return
+            if (scaling || secondTap) return
+            if (listener?.onLongPressAt(e.x, e.y) == true) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                return
+            }
             inspecting = true
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             listener?.onInspect(e.x, e.y)
@@ -173,6 +207,9 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
     })
 
     private var scaling = false
+    private var quickZooming = false
+    private var secondTap = false
+    private var qzX = 0f; private var qzY = 0f; private var qzLastY = 0f
     private val scaler = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(d: ScaleGestureDetector): Boolean { scaling = true; twoFingerTap = false; return true }
         override fun onScale(d: ScaleGestureDetector): Boolean {
@@ -214,7 +251,10 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
                     lastPanX = mx; lastPanY = my
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { inspecting = false }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                inspecting = false
+                if (e.actionMasked == MotionEvent.ACTION_CANCEL) { quickZooming = false; secondTap = false; gestures.setIsLongpressEnabled(true) }
+            }
         }
         scaler.onTouchEvent(e)
         if (!scaling || e.pointerCount == 1) gestures.onTouchEvent(e)

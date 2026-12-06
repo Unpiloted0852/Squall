@@ -97,7 +97,7 @@ class MainActivity : ComponentActivity() {
 
     private fun onLocation(l: Location) {
         vm.myLoc = l.latitude to l.longitude
-        vm.updateNearest()
+        vm.onFix()
     }
 
     override fun onResume() {

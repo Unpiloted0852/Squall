@@ -41,6 +41,8 @@ import dev.squall.AppModel
 import dev.squall.data.Alert
 import dev.squall.data.ProductKind
 import dev.squall.data.Products
+import dev.squall.data.international
+import dev.squall.data.network
 import dev.squall.data.RadarFrame
 import dev.squall.gl.MapGLView
 import dev.squall.gl.MapListener
@@ -72,6 +74,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
     }
     var sheet by remember { mutableStateOf(Sheet.NONE) }
     var alertShown by remember { mutableStateOf<Alert?>(null) }
+    var stationInfo by remember { mutableStateOf<dev.squall.map.Site?>(null) }
     var inspect by remember { mutableStateOf<Offset?>(null) }
     var tool by remember { mutableStateOf(Tool.NONE) }
     var measureFrom by remember { mutableStateOf<Pair<Double, Double>?>(null) }
@@ -129,6 +132,12 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                             if (vm.layers.warnings) vm.alertAt(Merc.lat(c.toWorldY(y)), Merc.lon(c.toWorldX(x)))?.let { alertShown = it }
                         }
                         override fun onInspect(x: Float, y: Float) { inspect = Offset(x, y - 56 * density) }
+                        override fun onLongPressAt(x: Float, y: Float): Boolean {
+                            if (tool != Tool.NONE) return false
+                            val s = hits.list.firstOrNull { it.first.contains(x, y) }?.second ?: return false
+                            stationInfo = s
+                            return true
+                        }
                         override fun onUserPan() { vm.setFollowing(false) }
                         override fun onDoubleTap(x: Float, y: Float) {
                             fullscreen = !fullscreen
@@ -152,6 +161,8 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             mv.renderer.flashTimeMs = vm.viewTimeMs
             mv.renderer.alerts = vm.alertShapes
             mv.renderer.ringCenter = vm.site?.let { it.lat to it.lon }
+            // The edge of the data actually received for this radar, product and tilt.
+            mv.renderer.rangeCircle = frame?.takeIf { vm.layers.siteMode > 0 && it.maxRangeKm > 0 }?.let { Triple(it.lat, it.lon, it.maxRangeKm.toDouble()) }
             mv.requestRender()
             mv.animateIfNeeded()
         }
@@ -205,6 +216,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
                     LightningChip(vm)
+                    cam?.let { c -> if (vm.layers.lightning && !dev.squall.data.Glm.covers(c.lat, c.lon)) NoLightningChip() }
                     vm.error?.let { ErrorChip(it) { vm.refresh() } }
                 }
             }
@@ -220,7 +232,8 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
 
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
-                Text("© OpenStreetMap", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.weight(1f).padding(start = 2.dp))
+                val credit = vm.site?.takeIf { it.international }?.let { " · Radar: ${it.network.credit}" } ?: ""
+                Text("© OpenStreetMap$credit", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.weight(1f).padding(start = 2.dp))
                 if (!fullscreen) Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val mode = vm.layers.siteMode
                 RoundButton(
@@ -245,6 +258,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                 RoundButton(if (vm.follow) Icons.Default.Navigation else Icons.Default.MyLocation, "Follow my location", active = vm.follow) {
                     if (vm.follow) vm.setFollowing(false) else {
                         onLocate()
+                        vm.pickNearestRadar()
                         vm.setFollowing(true)
                     }
                 }
@@ -279,6 +293,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             Sheet.NONE -> {}
         }
         alertShown?.let { AlertSheet(it) { alertShown = null } }
+        stationInfo?.let { s -> StationSheet(vm, s, onSelect = { vm.selectSite(s); stationInfo = null }) { stationInfo = null } }
     }
 }
 
@@ -364,6 +379,20 @@ private fun LightningChip(vm: AppModel) {
         Icon(Icons.Default.Bolt, null, tint = if (hot) Color(0xFFFFD54A) else Color(0xFFFFC53D), modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(4.dp))
         Text(text, color = Color.White, fontSize = 11.5.sp)
+    }
+}
+
+/** Shown while the map is centred somewhere the GOES lightning mappers can't see. */
+@Composable
+private fun NoLightningChip() {
+    Row(
+        Modifier.padding(top = 4.dp).clip(RoundedCornerShape(8.dp)).background(Panel)
+            .border(1.dp, PanelLine, RoundedCornerShape(8.dp)).padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.Bolt, null, tint = Color(0x66FFC53D), modifier = Modifier.size(12.dp))
+        Spacer(Modifier.width(3.dp))
+        Text("No lightning data for this area", color = TextDim, fontSize = 10.5.sp)
     }
 }
 

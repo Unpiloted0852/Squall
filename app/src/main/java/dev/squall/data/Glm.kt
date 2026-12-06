@@ -20,6 +20,13 @@ object Glm {
     private const val TIME_SCALE = 0.00038148
     private const val TIME_OFFSET = -5.0
 
+    /** GOES-East and GOES-West sub-satellite longitudes. */
+    private val SUBPOINTS = doubleArrayOf(-75.2, -137.2)
+
+    /** Whether either GLM sees this point: roughly 55° of arc around each satellite's sub-point. */
+    fun covers(lat: Double, lon: Double): Boolean =
+        SUBPOINTS.any { dev.squall.map.Earth.distanceKm(lat, lon, 0.0, it) < 55.0 * 111.2 }
+
     /** [startMs] is the file's start time, taken from its name (the "s…" field). */
     fun parse(bytes: ByteArray, startMs: Long): List<Flash> {
         val h = H5(bytes)
