@@ -79,6 +79,13 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
     /** Radar (lat, lon) and the range its data reaches, in km. */
     @Volatile var rangeCircle: Triple<Double, Double, Double>? = null
     @Volatile var marks: MapMarks? = null
+    /**
+     * Map rotation in degrees: the compass direction that points up the screen (track-up in the
+     * car). Labels stay upright; only their positions turn with the map.
+     */
+    @Volatile var bearingDeg = 0.0
+    /** Rotation angle the shaders apply, in screen space. */
+    private var ang = 0f
     /** Measuring: start point (lat, lon); the end is always the screen centre. */
     @Volatile var measureFrom: Pair<Double, Double>? = null
     private var measureVbo = 0
@@ -144,16 +151,25 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
 
     override fun onDrawFrame(gl: GL10?) {
         val c = cam
+        ang = (-Math.toRadians(bearingDeg)).toFloat()
         val pal = if (layers.oled) OLED else SLATE
         glClearColor(((pal.water shr 16) and 0xFF) / 255f, ((pal.water shr 8) and 0xFF) / 255f, (pal.water and 0xFF) / 255f, 1f)
         glClearStencil(0)
         glClear(GL_COLOR_BUFFER_BIT or GL_STENCIL_BUFFER_BIT)
         // The world repeats east and west: draw each copy that reaches the screen.
-        val left = kotlin.math.floor(c.toWorldX(0f)).toInt()
-        val right = kotlin.math.floor(c.toWorldX(c.width.toFloat())).toInt()
+        val cc = cullCam(c)
+        val left = kotlin.math.floor(cc.toWorldX(0f)).toInt()
+        val right = kotlin.math.floor(cc.toWorldX(cc.width.toFloat())).toInt()
         for (k in left..right) drawWorld(c.copy(cx = c.cx - k))
         measureFrom?.let { drawMeasure(c, it) }
         marks?.let { drawMarks(c, it) }
+    }
+
+    /** While rotated, the area to fetch and draw is the square that covers the turned screen. */
+    private fun cullCam(c: Cam): Cam {
+        if (ang == 0f) return c
+        val d = kotlin.math.ceil(kotlin.math.hypot(c.width.toDouble(), c.height.toDouble())).toInt()
+        return c.copy(width = d, height = d)
     }
 
     /** One copy of the map, with [c] shifted so this copy lands in the right place. */
@@ -169,7 +185,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         if (ly.water) drawArr(lakes, GL_TRIANGLES, pal.water)
 
         // Detailed map from vector tiles, under the radar.
-        val slots = tiles?.cover(c).orEmpty()
+        val slots = tiles?.cover(cullCam(c)).orEmpty()
         val tiled = slots.isNotEmpty()
         if (tiled) {
             for (s in slots) uploadTile(s.data)
@@ -261,6 +277,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         val p = spriteProg
         glUniform1f(glGetUniformLocation(p, "u_scale"), c.scale.toFloat())
         glUniform2f(glGetUniformLocation(p, "u_half"), w / 2f, h / 2f)
+        glUniform1f(glGetUniformLocation(p, "u_ang"), ang)
         glUniform1i(glGetUniformLocation(p, "u_tex"), 0)
         val locAnchor = glGetUniformLocation(p, "u_anchor")
         val locOff = glGetUniformLocation(p, "u_off")
@@ -331,7 +348,8 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         val t = slot.data.id
         glUniform2f(glGetUniformLocation(tileProg, "u_off"), (t.wx - c.cx).toFloat(), (t.wy - c.cy).toFloat())
         glUniform1f(glGetUniformLocation(tileProg, "u_size"), t.size.toFloat())
-        if (t != slot.id) {
+        // A scissor box can't turn with the map; while rotated, let a stand-in tile draw whole.
+        if (t != slot.id && ang == 0f) {
             glEnable(GL_SCISSOR_TEST)
             val x0 = c.toScreenXRaw(slot.id.wx); val x1 = c.toScreenXRaw(slot.id.wx + slot.id.size)
             val y0 = c.toScreenY(slot.id.wy); val y1 = c.toScreenY(slot.id.wy + slot.id.size)
@@ -350,6 +368,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         glUniform1f(glGetUniformLocation(tileProg, "u_clip"), 0f)
         glUniform1f(glGetUniformLocation(tileProg, "u_scale"), c.scale.toFloat())
         glUniform2f(glGetUniformLocation(tileProg, "u_half"), w / 2f, h / 2f)
+        glUniform1f(glGetUniformLocation(tileProg, "u_ang"), ang)
     }
 
     /**
@@ -453,6 +472,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         glUniform2f(glGetUniformLocation(p, "u_center"), c.cx.toFloat(), c.cy.toFloat())
         glUniform1f(glGetUniformLocation(p, "u_scale"), c.scale.toFloat())
         glUniform2f(glGetUniformLocation(p, "u_half"), w / 2f, h / 2f)
+        glUniform1f(glGetUniformLocation(p, "u_ang"), ang)
     }
 
     private fun color(p: Int, argb: Int) {
@@ -530,6 +550,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         glUniform2f(glGetUniformLocation(p, "u_siteRel"), (sx - c.cx).toFloat(), (sy - c.cy).toFloat())
         glUniform1f(glGetUniformLocation(p, "u_scale"), c.scale.toFloat())
         glUniform2f(glGetUniformLocation(p, "u_half"), w / 2f, h / 2f)
+        glUniform1f(glGetUniformLocation(p, "u_ang"), ang)
         glUniform1f(glGetUniformLocation(p, "u_siteY"), sy.toFloat())
         glUniform1f(glGetUniformLocation(p, "u_lat0"), Math.toRadians(f.lat).toFloat())
         glUniform1f(glGetUniformLocation(p, "u_firstKm"), f.firstKm)
@@ -743,11 +764,13 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         const val TILE_VS = """#version 300 es
 layout(location=0) in vec2 a_pos;
 uniform vec2 u_off; uniform float u_size; uniform float u_scale; uniform vec2 u_half; uniform float u_pad;
+uniform float u_ang;
+vec2 rot(vec2 p){ float c=cos(u_ang), s=sin(u_ang); return vec2(c*p.x-s*p.y, s*p.x+c*p.y); }
 out vec2 v_t;
 void main(){
   vec2 t=a_pos+(a_pos-0.5)*2.0*u_pad;
   v_t=t;
-  vec2 p=(u_off+t*u_size)*u_scale; gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0);
+  vec2 p=rot((u_off+t*u_size)*u_scale); gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0);
 }"""
 
         const val TILE_FS = """#version 300 es
@@ -761,9 +784,11 @@ void main(){
         const val SPRITE_VS = """#version 300 es
 layout(location=0) in vec2 a_pos;
 uniform vec2 u_anchor; uniform float u_scale; uniform vec2 u_half; uniform vec2 u_off; uniform vec2 u_size;
+uniform float u_ang;
+vec2 rot(vec2 p){ float c=cos(u_ang), s=sin(u_ang); return vec2(c*p.x-s*p.y, s*p.x+c*p.y); }
 out vec2 v_uv;
 void main(){
-  vec2 s=floor(u_anchor*u_scale+u_half+0.5);
+  vec2 s=floor(rot(u_anchor*u_scale)+u_half+0.5);
   vec2 p=s+u_off+a_pos*u_size-u_half;
   gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0);
   v_uv=a_pos;
@@ -777,7 +802,9 @@ void main(){ o=texture(u_tex, v_uv)*u_alpha; }"""
         const val MAP_VS = """#version 300 es
 layout(location=0) in vec2 a_pos;
 uniform vec2 u_center; uniform float u_scale; uniform vec2 u_half;
-void main(){ vec2 p=(a_pos-u_center)*u_scale; gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0); }"""
+uniform float u_ang;
+vec2 rot(vec2 p){ float c=cos(u_ang), s=sin(u_ang); return vec2(c*p.x-s*p.y, s*p.x+c*p.y); }
+void main(){ vec2 p=rot((a_pos-u_center)*u_scale); gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0); }"""
 
         const val SOLID_FS = """#version 300 es
 precision mediump float;
@@ -787,8 +814,10 @@ void main(){ o=u_color; }"""
         const val RADAR_VS = """#version 300 es
 layout(location=0) in vec2 a_pos;
 uniform vec2 u_siteRel; uniform float u_scale; uniform vec2 u_half;
+uniform float u_ang;
+vec2 rot(vec2 p){ float c=cos(u_ang), s=sin(u_ang); return vec2(c*p.x-s*p.y, s*p.x+c*p.y); }
 out vec2 v_rel;
-void main(){ v_rel=a_pos; vec2 p=(a_pos+u_siteRel)*u_scale; gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0); }"""
+void main(){ v_rel=a_pos; vec2 p=rot((a_pos+u_siteRel)*u_scale); gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0); }"""
 
         const val RADAR_FS = """#version 300 es
 precision highp float; precision highp int;
@@ -825,9 +854,11 @@ void main(){
 layout(location=0) in vec2 a_pos; layout(location=1) in float a_t; layout(location=2) in float a_show;
 uniform vec2 u_center; uniform float u_scale; uniform vec2 u_half;
 uniform float u_now, u_window, u_size, u_scrub;
+uniform float u_ang;
+vec2 rot(vec2 p){ float c=cos(u_ang), s=sin(u_ang); return vec2(c*p.x-s*p.y, s*p.x+c*p.y); }
 out float v_age; out float v_fresh;
 void main(){
-  vec2 p=(a_pos-u_center)*u_scale;
+  vec2 p=rot((a_pos-u_center)*u_scale);
   gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0);
   float age=u_now-a_t;
   float shown=u_now-a_show;
@@ -844,6 +875,8 @@ void main(){
 layout(location=0) in vec2 a_corner; layout(location=1) in vec2 a_pos; layout(location=2) in float a_t;
 uniform vec2 u_center; uniform float u_scale; uniform vec2 u_half;
 uniform float u_now, u_speed, u_maxKm;
+uniform float u_ang;
+vec2 rot(vec2 p){ float c=cos(u_ang), s=sin(u_ang); return vec2(c*p.x-s*p.y, s*p.x+c*p.y); }
 out vec2 v_local; out float v_rpx; out float v_frac;
 const float PI=3.14159265;
 void main(){
@@ -855,7 +888,7 @@ void main(){
   float rpx=max(rkm*u_scale/(40075.017*cos(lat)),0.5);
   float ext=rpx+4.0;
   v_rpx=rpx; v_local=a_corner*ext;
-  vec2 p=(a_pos-u_center)*u_scale+a_corner*ext;
+  vec2 p=rot((a_pos-u_center)*u_scale)+a_corner*ext;
   gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0);
 }"""
 

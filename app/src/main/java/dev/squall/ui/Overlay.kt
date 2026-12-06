@@ -61,10 +61,7 @@ fun MapOverlay(
     val d = cam.density
     val paints = remember(d) { OverlayPaints(d) }
     val marks = remember(cam, selected, myLoc, showCities, siteMode, sweep, tileLabels, showTdwr, roadAlpha) {
-        Layout(cam, paints, hits, roadAlpha).run {
-            build(base, selected, myLoc, showCities, siteMode, tileLabels, showTdwr)
-            MapMarks(out, sweep?.let { sweepLine(it) })
-        }
+        buildMarks(base, cam, paints, hits, selected, myLoc, showCities, siteMode, sweep, tileLabels, showTdwr, roadAlpha)
     }
     SideEffect { publish(marks) }
 
@@ -105,6 +102,18 @@ fun MapOverlay(
     }
 }
 
+/** Lays out the labels and markers for one camera, outside Compose (the car screen uses this too). */
+fun buildMarks(
+    base: BaseMap, cam: Cam, paints: OverlayPaints, hits: SiteHits, selected: Site?, myLoc: Pair<Double, Double>?,
+    showCities: Boolean, siteMode: Int, sweep: Triple<Pair<Double, Double>, Float, Float>?,
+    tileLabels: List<TileLabel>, showTdwr: Boolean, roadAlpha: Float,
+    /** Extra margin, in dp, around each radar marker that still counts as a tap on it (the car's screen). */
+    hitPad: Float = 6f,
+): MapMarks = Layout(cam, paints, hits, roadAlpha, hitPad).run {
+    build(base, selected, myLoc, showCities, siteMode, tileLabels, showTdwr)
+    MapMarks(out, sweep?.let { sweepLine(it) })
+}
+
 /** World-coordinate segment from the radar along the newest radial. */
 private fun sweepLine(s: Triple<Pair<Double, Double>, Float, Float>): FloatArray {
     val (site, az, rk) = s
@@ -116,7 +125,7 @@ private fun sweepLine(s: Triple<Pair<Double, Double>, Float, Float>): FloatArray
     return floatArrayOf(Merc.x(lo).toFloat(), Merc.y(la).toFloat(), Merc.x(Math.toDegrees(l2)).toFloat(), Merc.y(Math.toDegrees(p2)).toFloat())
 }
 
-private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits, val roadAlpha: Float) {
+private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits, val roadAlpha: Float, val hitPad: Float = 6f) {
     val d = cam.density
     val w = cam.width.toFloat(); val h = cam.height.toFloat()
     val placed = ArrayList<RectF>()
@@ -176,21 +185,25 @@ private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits
                 if (!onScreen(s.wx, s.wy, 40f)) continue
                 val x = cam.toScreenX(s.wx); val y = cam.toScreenY(s.wy)
                 val sel = s.icao == selected?.icao
+                val k = paints.siteScale
                 val tw = paints.site.measureText(s.icao)
-                val rel = RectF(-tw / 2 - 5 * d, -9 * d, tw / 2 + 5 * d, 9 * d)
-                val r = if (sel || labelled) put("site|${s.icao}|$sel", s.wx, s.wy, rel, collide = !sel) { c ->
-                    c.drawRoundRect(rel, 4 * d, 4 * d, if (sel) paints.siteSelBg else paints.siteBg)
-                    c.drawRoundRect(rel, 4 * d, 4 * d, if (sel) paints.siteSelStroke else if (s.tdwr) paints.tdwrStroke else paints.siteStroke)
-                    c.drawText(s.icao, 0f, 4 * d, if (sel) paints.siteSelText else if (s.tdwr) paints.tdwrText else paints.site)
+                val rel = RectF(-tw / 2 - 5 * d * k, -9 * d * k, tw / 2 + 5 * d * k, 9 * d * k)
+                val r = if (sel || labelled) put("site|${s.icao}|$sel|$k", s.wx, s.wy, rel, collide = !sel) { c ->
+                    c.drawRoundRect(rel, 4 * d * k, 4 * d * k, if (sel) paints.siteSelBg else paints.siteBg)
+                    c.drawRoundRect(rel, 4 * d * k, 4 * d * k, if (sel) paints.siteSelStroke else if (s.tdwr) paints.tdwrStroke else paints.siteStroke)
+                    c.drawText(s.icao, 0f, 4 * d * k, if (sel) paints.siteSelText else if (s.tdwr) paints.tdwrText else paints.site)
                 } else null
+                val pad = hitPad * d
                 if (r != null) {
                     placed += r
-                    hits.list += RectF(r.left - 6 * d, r.top - 6 * d, r.right + 6 * d, r.bottom + 6 * d) to s
+                    hits.list += RectF(r.left - pad, r.top - pad, r.right + pad, r.bottom + pad) to s
                 } else {
-                    put("sitedot|${s.tdwr}", s.wx, s.wy, RectF(-3.2f * d, -3.2f * d, 3.2f * d, 3.2f * d), collide = false) { c ->
-                        c.drawCircle(0f, 0f, 3.2f * d, if (s.tdwr) paints.tdwrDot else paints.siteDot)
+                    val dot = 3.2f * d * k
+                    put("sitedot|${s.tdwr}|$k", s.wx, s.wy, RectF(-dot, -dot, dot, dot), collide = false) { c ->
+                        c.drawCircle(0f, 0f, dot, if (s.tdwr) paints.tdwrDot else paints.siteDot)
                     }
-                    hits.list += RectF(x - 16 * d, y - 16 * d, x + 16 * d, y + 16 * d) to s
+                    val reach = maxOf(16 * d, dot + pad)
+                    hits.list += RectF(x - reach, y - reach, x + reach, y + reach) to s
                 }
             }
         }
@@ -287,7 +300,8 @@ private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits
     }
 }
 
-private class OverlayPaints(private val d: Float) {
+/** [siteScale] enlarges the radar markers (the car's screen, where they're tapped at arm's length). */
+class OverlayPaints(private val d: Float, val siteScale: Float = 1f) {
     private fun p(color: Long, size: Float = 0f, bold: Boolean = false, style: Paint.Style = Paint.Style.FILL, stroke: Float = 0f) =
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = color.toInt(); textSize = size * d; this.style = style; strokeWidth = stroke * d
@@ -298,15 +312,15 @@ private class OverlayPaints(private val d: Float) {
     val white = p(0xFFFFFFFF)
     val locDot = p(0xFF2E8BFF)
     val locHalo = p(0x552E8BFF)
-    val site = p(0xFFD0D6DE, 10.5f, bold = true).apply { typeface = Typeface.MONOSPACE; isFakeBoldText = true }
-    val siteSelText = p(0xFF0B0F14, 10.5f, bold = true).apply { typeface = Typeface.MONOSPACE; isFakeBoldText = true }
+    val site = p(0xFFD0D6DE, 10.5f * siteScale, bold = true).apply { typeface = Typeface.MONOSPACE; isFakeBoldText = true }
+    val siteSelText = p(0xFF0B0F14, 10.5f * siteScale, bold = true).apply { typeface = Typeface.MONOSPACE; isFakeBoldText = true }
     val siteBg = p(0xC0121820)
     val siteSelBg = p(0xFF2DD4BF)
-    val siteStroke = p(0x80A0AAB8, style = Paint.Style.STROKE, stroke = 1f)
-    val siteSelStroke = p(0xFFFFFFFF, style = Paint.Style.STROKE, stroke = 1.2f)
+    val siteStroke = p(0x80A0AAB8, style = Paint.Style.STROKE, stroke = 1f * siteScale)
+    val siteSelStroke = p(0xFFFFFFFF, style = Paint.Style.STROKE, stroke = 1.2f * siteScale)
     val siteDot = p(0xB0A0AAB8)
-    val tdwrText = p(0xFFB9A6E8, 10.5f, bold = true).apply { typeface = Typeface.MONOSPACE; isFakeBoldText = true }
-    val tdwrStroke = p(0x80A08AD8, style = Paint.Style.STROKE, stroke = 1f)
+    val tdwrText = p(0xFFB9A6E8, 10.5f * siteScale, bold = true).apply { typeface = Typeface.MONOSPACE; isFakeBoldText = true }
+    val tdwrStroke = p(0x80A08AD8, style = Paint.Style.STROKE, stroke = 1f * siteScale)
     val tdwrDot = p(0xB0A08AD8)
     val city = p(0xFFC4CAD2, 11.5f)
     val cityBig = p(0xFFE6EAF0, 13f, bold = true)

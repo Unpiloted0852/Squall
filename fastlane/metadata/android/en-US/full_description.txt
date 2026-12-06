@@ -7,7 +7,8 @@
 <li>Live lightning from the GOES Geostationary Lightning Mapper, with real-time thunder fronts</li>
 <li>NWS warning polygons, with optional alerts for warnings at your location</li>
 <li>Loops, a point inspector and a distance tool</li>
-<li>Follow-me mode and full screen</li>
+<li>Follow-me mode, north up or track up, and full screen</li>
+<li>Android Auto: the radar map on your car's screen, with follow-me, a radar picker and a panel that folds away</li>
 <li>Long-press a radar for site details, live NWS status and free text messages</li>
 </ul>
 

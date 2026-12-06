@@ -301,6 +301,9 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                 color = TextDim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 6.dp),
             )
 
+            SectionTitle("Android Auto")
+            AndroidAutoSection()
+
             SectionTitle("About")
             AboutSection()
 
@@ -384,6 +387,51 @@ fun AlertSheet(a: Alert, onDismiss: () -> Unit) {
                 Text(a.instruction.replace(Regex("(?<!\n)\n(?!\n)"), " "), color = Color(0xFFFFD9A0), fontSize = 13.sp, lineHeight = 18.sp)
             }
         }
+    }
+}
+
+/**
+ * Android Auto only lists apps from the Play Store unless its developer settings allow unknown
+ * sources. The steps stay folded away so they don't clutter settings for everyone else.
+ */
+@Composable
+private fun AndroidAutoSection() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    Text(
+        "Squall Radar works in the car, with the radar map, follow mode and radar picker. " +
+            "Android Auto only shows apps from the Play Store until you allow unknown sources in its developer settings.",
+        color = TextDim, fontSize = 12.sp,
+    )
+    TextButton(onClick = { open = !open }, contentPadding = PaddingValues(0.dp)) {
+        Text(if (open) "Hide setup steps" else "Show setup steps", color = Accent)
+    }
+    if (open) {
+        val steps = listOf(
+            "Open Android Auto's settings (the button below, or your phone's Settings → Connected devices → Connection preferences → Android Auto).",
+            "Scroll to the bottom and tap Version about 10 times, then tap OK to allow development settings.",
+            "Tap the ⋮ menu at the top right and choose Developer settings.",
+            "Turn on Unknown sources.",
+            "Reconnect to your car. If Squall Radar isn't on the car's app screen, add it under Customize launcher in Android Auto's settings.",
+        )
+        steps.forEachIndexed { i, t ->
+            Row(Modifier.padding(bottom = 6.dp)) {
+                Text("${i + 1}.", color = Accent, fontSize = 13.sp, modifier = Modifier.width(20.dp))
+                Text(t, color = Color.White, fontSize = 13.sp)
+            }
+        }
+        Text(
+            "Developer settings are meant for testing apps; leave the other options there as they are. " +
+                "Turning Unknown sources off again hides Squall Radar from the car.",
+            color = TextDim, fontSize = 11.5.sp, modifier = Modifier.padding(bottom = 4.dp),
+        )
+        OutlinedButton(onClick = {
+            val i = android.content.Intent("com.google.android.projection.gearhead.SETTINGS")
+                .setPackage("com.google.android.projection.gearhead")
+            runCatching { ctx.startActivity(i) }.onFailure {
+                android.widget.Toast.makeText(ctx, "Android Auto isn't installed on this phone", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }) { Text("Open Android Auto settings", color = Color.White) }
     }
 }
 

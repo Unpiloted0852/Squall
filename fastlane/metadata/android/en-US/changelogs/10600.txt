@@ -1,0 +1,3 @@
+- Android Auto: the radar map on your car's screen, with follow-me, a radar picker, reflectivity/velocity and a panel that folds away to just the scan age
+- The location button switches between north up and track up while following; track up turns the map with your GPS course
+- Android Auto setup steps in Settings

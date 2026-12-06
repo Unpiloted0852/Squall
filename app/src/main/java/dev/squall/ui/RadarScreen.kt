@@ -134,7 +134,11 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                             hits.list.firstOrNull { it.first.contains(x, y) }?.let { vm.selectSite(it.second); return }
                             if (vm.layers.warnings) vm.alertAt(Merc.lat(c.toWorldY(y)), Merc.lon(c.toWorldX(x)))?.let { alertShown = it }
                         }
-                        override fun onInspect(x: Float, y: Float) { inspect = Offset(x, y - 56 * density) }
+                        override fun onInspect(x: Float, y: Float) {
+                            // Just above the finger on the screen, whichever way the map is turned.
+                            val (sx, sy) = v.toScreen(x, y)
+                            inspect = v.toLayout(sx, sy - 56 * density).let { Offset(it.first, it.second) }
+                        }
                         override fun onLongPressAt(x: Float, y: Float): Boolean {
                             if (tool != Tool.NONE) return false
                             val s = hits.list.firstOrNull { it.first.contains(x, y) }?.second ?: return false
@@ -177,6 +181,10 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             mv?.requestRender()
         }
         LaunchedEffect(mv, vm.follow) { mv?.lockCenter = vm.follow }
+        // Track up turns the map with the GPS course while following; otherwise north is up.
+        LaunchedEffect(mv, vm.follow, vm.trackUp, vm.heading) {
+            mv?.turnTo(if (vm.follow && vm.trackUp) vm.heading ?: 0.0 else 0.0)
+        }
         var followCentred by remember { mutableStateOf(false) }
         LaunchedEffect(mv, vm.myLoc, vm.follow) {
             val l = vm.myLoc
@@ -202,11 +210,13 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                 }
             }
             val centre = Offset(cam.width / 2f, cam.height / 2f)
+            // The crosshair is drawn on the screen; the points above are on the (unturned) layout.
+            fun onScreen(p: Offset?) = p?.let { o -> mapView?.toScreen(o.x, o.y)?.let { Offset(it.first, it.second) } ?: o }
             MapOverlay(
-                base, cam, vm.site, vm.myLoc, ly.cities, ly.siteMode, if (tool != Tool.NONE) centre else inspect, hits,
+                base, cam, vm.site, vm.myLoc, ly.cities, ly.siteMode, onScreen(if (tool != Tool.NONE) centre else inspect), hits,
                 Modifier.fillMaxSize(), sweepLine, labels, ly.tdwr,
                 radarAt = vm.site?.takeIf { vm.product.kind == ProductKind.VEL && tool != Tool.MEASURE && (tool == Tool.INSPECT || inspect != null) }
-                    ?.let { Offset(cam.toScreenX(it.wx), cam.toScreenY(it.wy)) },
+                    ?.let { onScreen(Offset(cam.toScreenX(it.wx), cam.toScreenY(it.wy))) },
                 roadAlpha = ly.roadOpacity,
             ) { m ->
                 mapView?.let { it.renderer.marks = m; it.requestRender() }
@@ -244,11 +254,21 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                         measureFrom = vm.myLoc ?: vm.cam?.let { it.lat to it.lon }
                     }
                 }
-                RoundButton(if (vm.follow) Icons.Default.Navigation else Icons.Default.MyLocation, "Follow my location", active = vm.follow) {
-                    if (vm.follow) vm.setFollowing(false) else {
+                // Off: crosshair. Following north up: lit crosshair. Track up: lit arrow.
+                // The first tap follows you; after that each tap switches north up / track up.
+                // Moving the map by hand stops following.
+                RoundButton(
+                    if (vm.follow && vm.trackUp) Icons.Default.Navigation else Icons.Default.MyLocation,
+                    if (!vm.follow) "Follow my location" else if (vm.trackUp) "Track up; tap for north up" else "North up; tap for track up",
+                    active = vm.follow,
+                ) {
+                    if (!vm.follow) {
                         onLocate()
                         vm.pickNearestRadar()
                         vm.setFollowing(true)
+                    } else {
+                        vm.trackUp = !vm.trackUp
+                        showHint(if (!vm.trackUp) "North up" else if (vm.heading == null) "Track up: the map turns once you're moving" else "Track up")
                     }
                 }
             }

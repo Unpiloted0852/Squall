@@ -64,15 +64,74 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
 
     fun cam() = Cam(cx, cy, zoom, width.coerceAtLeast(1), height.coerceAtLeast(1), density)
 
+    /**
+     * The camera the rest of the app sees. North up it is the screen; turned, it is the unturned
+     * square the screen sweeps (side = its diagonal) with the same middle, so labels, markers and
+     * tile loading cover every corner. Points passed to the [listener] are in its coordinates.
+     */
+    fun layoutCam(): Cam {
+        val c = cam()
+        if (!turned()) return c
+        val d = kotlin.math.ceil(kotlin.math.hypot(c.width.toDouble(), c.height.toDouble())).toInt()
+        return c.copy(width = d, height = d)
+    }
+
     private fun publish() {
         cy = cy.coerceIn(0.05, 0.95)
         cx -= kotlin.math.floor(cx) // wrap around the world
 
         zoom = zoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
-        val c = cam()
-        renderer.cam = c
+        renderer.cam = cam()
         requestRender()
-        listener?.onCamera(c)
+        listener?.onCamera(layoutCam())
+    }
+
+    // ---- Rotation (track-up) ----
+
+    /** Compass direction pointing up the screen, as drawn now and where it's heading. */
+    private var bearing = 0.0
+    private var bearingTarget = 0.0
+    private val turning = object : Choreographer.FrameCallback {
+        override fun doFrame(t: Long) {
+            var d = (bearingTarget - bearing) % 360.0
+            if (d > 180) d -= 360.0; if (d < -180) d += 360.0
+            bearing = if (kotlin.math.abs(d) < 0.5) bearingTarget else (bearing + d * 0.15 + 360.0) % 360.0
+            renderer.bearingDeg = bearing
+            // Turns about the middle of the screen, so the camera itself doesn't move.
+            publish()
+            if (bearing != bearingTarget) Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    /** Turns the map so [deg] points up, smoothly. 0 is north up. */
+    fun turnTo(deg: Double) {
+        val t = (deg % 360.0 + 360.0) % 360.0
+        if (t == bearingTarget) return
+        bearingTarget = t
+        Choreographer.getInstance().removeFrameCallback(turning)
+        Choreographer.getInstance().postFrameCallback(turning)
+    }
+
+    private fun turned() = bearing != 0.0
+    /** A screen offset turned back to the unturned map's axes ([back] = false turns the other way). */
+    private fun unturn(dx: Float, dy: Float, back: Boolean = true): Pair<Float, Float> {
+        if (!turned()) return dx to dy
+        val b = Math.toRadians(if (back) bearing else -bearing); val c = kotlin.math.cos(b).toFloat(); val s = kotlin.math.sin(b).toFloat()
+        return (dx * c - dy * s) to (dx * s + dy * c)
+    }
+    /** A screen point in [layoutCam] coordinates. */
+    fun toLayout(x: Float, y: Float): Pair<Float, Float> {
+        if (!turned()) return x to y
+        val lc = layoutCam()
+        val (ux, uy) = unturn(x - width / 2f, y - height / 2f)
+        return ux + lc.width / 2f to uy + lc.height / 2f
+    }
+    /** A [layoutCam] point back on the screen. */
+    fun toScreen(x: Float, y: Float): Pair<Float, Float> {
+        if (!turned()) return x to y
+        val lc = layoutCam()
+        val (sx, sy) = unturn(x - lc.width / 2f, y - lc.height / 2f, back = false)
+        return sx + width / 2f to sy + height / 2f
     }
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
@@ -108,7 +167,8 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
             if (!scroller.computeScrollOffset()) return
             val nx = scroller.currX; val ny = scroller.currY
             val s = cam().scale
-            cx -= (nx - flingLastX) / s; cy -= (ny - flingLastY) / s
+            val (ux, uy) = unturn((nx - flingLastX).toFloat(), (ny - flingLastY).toFloat())
+            cx -= ux / s; cy -= uy / s
             flingLastX = nx; flingLastY = ny
             publish()
             Choreographer.getInstance().postFrameCallback(this)
@@ -126,12 +186,13 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
 
     private fun zoomAround(fx: Float, fy: Float, newZoom: Double) {
         val nz = newZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
-        val before = cam()
-        val wx = before.toWorldX(fx); val wy = before.toWorldY(fy)
+        val (ux, uy) = unturn(fx - width / 2f, fy - height / 2f)
+        val s0 = cam().scale
+        val wx = cx + ux / s0; val wy = cy + uy / s0
         zoom = nz
         val s = cam().scale
-        cx = wx - (fx - width / 2.0) / s
-        cy = wy - (fy - height / 2.0) / s
+        cx = wx - ux / s
+        cy = wy - uy / s
         publish()
     }
 
@@ -152,7 +213,8 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
             if (inspecting || scaling) return true
             listener?.onUserPan()
             val s = cam().scale
-            cx += dx / s; cy += dy / s
+            val (ux, uy) = unturn(dx, dy)
+            cx += ux / s; cy += uy / s
             publish(); return true
         }
 
@@ -186,7 +248,7 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
                 }
                 MotionEvent.ACTION_UP -> {
                     // A held second touch that never moved isn't a double-tap either.
-                    if (!quickZooming && e.eventTime - e.downTime < 400) listener?.onDoubleTap(e.x, e.y)
+                    if (!quickZooming && e.eventTime - e.downTime < 400) toLayout(e.x, e.y).let { (x, y) -> listener?.onDoubleTap(x, y) }
                     quickZooming = false; secondTap = false; gestures.setIsLongpressEnabled(true)
                 }
                 MotionEvent.ACTION_CANCEL -> { quickZooming = false; secondTap = false; gestures.setIsLongpressEnabled(true) }
@@ -194,17 +256,18 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
             return true
         }
 
-        override fun onSingleTapConfirmed(e: MotionEvent): Boolean { listener?.onTap(e.x, e.y); return true }
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean { toLayout(e.x, e.y).let { (x, y) -> listener?.onTap(x, y) }; return true }
 
         override fun onLongPress(e: MotionEvent) {
             if (scaling || secondTap) return
-            if (listener?.onLongPressAt(e.x, e.y) == true) {
+            val (lx, ly) = toLayout(e.x, e.y)
+            if (listener?.onLongPressAt(lx, ly) == true) {
                 performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                 return
             }
             inspecting = true
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-            listener?.onInspect(e.x, e.y)
+            listener?.onInspect(lx, ly)
         }
     })
 
@@ -240,13 +303,14 @@ class MapGLView(ctx: Context, base: BaseMap, tiles: dev.squall.map.TileManager?,
                 twoFingerTap = false
             }
             MotionEvent.ACTION_MOVE -> {
-                if (inspecting) listener?.onInspect(e.x, e.y)
+                if (inspecting) toLayout(e.x, e.y).let { (x, y) -> listener?.onInspect(x, y) }
                 else if (e.pointerCount >= 2) {
                     // Two-finger pan alongside pinch.
                     val mx = (e.getX(0) + e.getX(1)) / 2; val my = (e.getY(0) + e.getY(1)) / 2
                     if (scaling && !lockCenter) {
                         val s = cam().scale
-                        cx -= (mx - lastPanX) / s; cy -= (my - lastPanY) / s
+                        val (ux, uy) = unturn(mx - lastPanX, my - lastPanY)
+                        cx -= ux / s; cy -= uy / s
                         publish()
                     }
                     if (kotlin.math.abs(mx - lastPanX) + kotlin.math.abs(my - lastPanY) > 12 * density) twoFingerTap = false

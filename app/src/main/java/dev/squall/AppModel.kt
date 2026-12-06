@@ -84,7 +84,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** The map keeps itself centred on [myLoc] while this is on. */
     var follow by mutableStateOf(false); private set
     var onFollow: ((Boolean) -> Unit)? = null
-    fun setFollowing(on: Boolean) { if (follow != on) { follow = on; onFollow?.invoke(on) } }
+    fun setFollowing(on: Boolean) { if (follow != on) { follow = on; if (!on) trackUp = false; onFollow?.invoke(on) } }
+    /** While following: turn the map with the direction of travel instead of keeping north up. */
+    var trackUp by mutableStateOf(false)
+    /**
+     * Direction of travel in degrees from GPS course over ground (never the compass, which is
+     * thrown off by the car's metal and electrics); the last one taken while moving, null before.
+     */
+    var heading by mutableStateOf<Double?>(null); private set
+    fun noteCourse(l: android.location.Location) {
+        // Network fixes carry no real course, and GPS courses are noise at walking pace and below.
+        val gps = l.provider == android.location.LocationManager.GPS_PROVIDER || l.provider == "fused"
+        if (gps && l.hasBearing() && l.hasSpeed() && l.speed > 2.5f) heading = l.bearing.toDouble()
+    }
     var flashes by mutableStateOf<List<Flash>>(emptyList()); private set
     var flashBuf by mutableStateOf<FlashBuf?>(null); private set
     var lightningAt by mutableStateOf(0L); private set
