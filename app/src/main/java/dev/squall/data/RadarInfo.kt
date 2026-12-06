@@ -49,7 +49,6 @@ object RadarInfo {
 
     private val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
     private val isoZ = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
-    private val local = SimpleDateFormat("MMM d, h:mm a", Locale.US)
 
     private val VCP = mapOf(
         12 to "precipitation, fast low-level updates",
@@ -174,6 +173,6 @@ object RadarInfo {
         s ?: return null
         val ms = runCatching { synchronized(iso) { iso.parse(s)!!.time } }.getOrNull()
             ?: runCatching { synchronized(isoZ) { isoZ.parse(s)!!.time } }.getOrNull() ?: return s
-        return synchronized(local) { local.format(Date(ms)) }
+        return dev.squall.Clock.dateTime(ms)
     }
 }

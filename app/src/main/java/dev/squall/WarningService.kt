@@ -53,6 +53,7 @@ class WarningService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Clock.init(this)
         if (intent?.action == ACTION_STOP) {
             prefs.edit().putBoolean(PREF, false).apply()
             stopSelf()
@@ -143,7 +144,7 @@ class WarningService : Service() {
                 param("maxHailSize")?.let { "Hail $it in" },
                 param("maxWindGust")?.let { "Wind $it" },
             )
-            val until = if (exp > 0) "Until " + SimpleDateFormat("h:mm a", Locale.US).format(Date(exp)) else null
+            val until = if (exp > 0) "Until " + Clock.time(exp) else null
             val line = listOfNotNull(until, details.joinToString(" · ").takeIf { it.isNotEmpty() }).joinToString(" · ")
             val desc = p.optString("description").replace(Regex("\\s*\n\\s*"), " ").trim()
             notifyWarning(key.hashCode(), event, line.ifEmpty { p.optString("headline") }, listOf(line, desc).filter { it.isNotBlank() }.joinToString("\n\n"))

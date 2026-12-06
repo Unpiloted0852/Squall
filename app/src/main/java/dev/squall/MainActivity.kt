@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // Keep the screen awake while Squall is in front.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        Clock.init(this)
         vm.onAlertWatch = { setAlertWatch(it) }
         val appCtx = applicationContext
         dev.squall.data.OdimFeed.siteLookup = { id -> dev.squall.map.BaseMap.load(appCtx).sites.firstOrNull { it.icao == id } }

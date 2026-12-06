@@ -115,6 +115,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             base = b
             val saved = prefs.getString("site", null)
             site = b.sites.firstOrNull { it.icao == saved } ?: b.sites.first { it.icao == "KTLX" }
+            Clock.stationTz = site?.tz
             reloadRadar()
         }
     }
@@ -133,6 +134,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun selectSite(s: Site) {
         if (s.icao == site?.icao) return
         site = s
+        Clock.stationTz = s.tz
         prefs.edit().putString("site", s.icao).apply()
         tiltInfo = emptyMap()
         if (!supports(s, product)) { product = Products.REF; prefs.edit().putString("product", "REF").apply() }

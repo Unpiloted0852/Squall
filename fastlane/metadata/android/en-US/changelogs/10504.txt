@@ -1,0 +1,2 @@
+- Clock settings: 12 or 24 hour, and phone, radar or UTC time
+- Lightning bar says the 50 mile radius for the 5 minute count

@@ -266,6 +266,27 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                 listOf(1 to "Slow", 2 to "Normal", 3 to "Fast", 4 to "Max").forEach { (s, n) -> Chip(n, vm.loopSpeed == s) { vm.loopSpeed = s; vm.updateLayers(l) } }
             }
 
+            SectionTitle("Clock")
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Format", color = TextDim, fontSize = 12.sp, modifier = Modifier.width(84.dp))
+                Chip("12 hour", !dev.squall.Clock.use24) { dev.squall.Clock.set24(ctx, false) }
+                Chip("24 hour", dev.squall.Clock.use24) { dev.squall.Clock.set24(ctx, true) }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Time zone", color = TextDim, fontSize = 12.sp, modifier = Modifier.width(84.dp))
+                dev.squall.Clock.Zone.entries.forEach { z -> Chip(z.label, dev.squall.Clock.zone == z) { dev.squall.Clock.setZone(ctx, z) } }
+            }
+            Text(
+                when (dev.squall.Clock.zone) {
+                    dev.squall.Clock.Zone.PHONE -> "Times are in your phone's time zone."
+                    dev.squall.Clock.Zone.STATION -> "Times are in the selected radar's local time zone."
+                    dev.squall.Clock.Zone.UTC -> "Times are in UTC (Zulu)."
+                },
+                color = TextDim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 6.dp),
+            )
+
             SectionTitle("About")
             AboutSection()
 
@@ -318,7 +339,6 @@ fun shortDuration(ms: Long): String {
 
 @Composable
 fun AlertSheet(a: Alert, onDismiss: () -> Unit) {
-    val fmt = remember { SimpleDateFormat("EEE h:mm a", Locale.US) }
     BaseSheet(onDismiss) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(Color(a.argb)))
@@ -328,7 +348,7 @@ fun AlertSheet(a: Alert, onDismiss: () -> Unit) {
         if (a.expiresMs > 0) {
             val now by produceState(System.currentTimeMillis()) { while (true) { value = System.currentTimeMillis(); kotlinx.coroutines.delay(5_000) } }
             Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Until ${fmt.format(Date(a.expiresMs))}", color = TextDim, fontSize = 13.sp)
+                Text("Until ${dev.squall.Clock.dayTime(a.expiresMs)}", color = TextDim, fontSize = 13.sp)
                 Spacer(Modifier.width(8.dp))
                 val left = a.expiresMs - now
                 Text(expiresText(left), color = if (left < 10 * 60_000) Color(0xFFFFB74D) else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -414,7 +434,7 @@ fun StationSheet(vm: AppModel, s: Site, onSelect: () -> Unit, onDismiss: () -> U
                 InfoRow("Tilt", "%.1f°".format(frame.elevation))
                 InfoRow("Range", "%.0f mi (%.0f km)".format(frame.maxRangeKm / 1.609, frame.maxRangeKm))
                 if (frame.vcp > 0) InfoRow("VCP", frame.vcp.toString())
-                InfoRow("Scan time", SimpleDateFormat("h:mm:ss a", Locale.US).format(Date(frame.timeMs)))
+                InfoRow("Scan time", dev.squall.Clock.time(frame.timeMs, seconds = true))
             }
             if (us) {
                 SectionTitle("Free text messages")
@@ -424,7 +444,7 @@ fun StationSheet(vm: AppModel, s: Site, onSelect: () -> Unit, onDismiss: () -> U
                     n.isEmpty() -> Text("None in the last 30 days.", color = TextDim, fontSize = 13.sp)
                     else -> n.forEach { m ->
                         Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF1A222C)).padding(10.dp)) {
-                            Text(SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(m.timeMs)), color = TextDim, fontSize = 11.5.sp)
+                            Text(dev.squall.Clock.dateTime(m.timeMs), color = TextDim, fontSize = 11.5.sp)
                             Spacer(Modifier.height(3.dp))
                             Text(m.text, color = Color.White, fontSize = 13.sp, fontFamily = FontFamily.Monospace, lineHeight = 17.sp)
                         }

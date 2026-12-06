@@ -300,7 +300,6 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
 // ---------------------------------------------------------------- status
 
 private val zFmt = SimpleDateFormat("HH:mm'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
-private val localFmt = SimpleDateFormat("h:mm a", Locale.US)
 
 fun ageText(ms: Long): String {
     val m = ms / 60_000
@@ -340,7 +339,7 @@ private fun StatusBar(vm: AppModel, frame: RadarFrame?, onSite: () -> Unit, onPr
                         } else Box(Modifier.size(7.dp).clip(CircleShape).background(col))
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            "${localFmt.format(Date(frame.timeMs))} · ${zFmt.format(Date(frame.timeMs))} · ${ageText(age)}",
+                            "${dev.squall.Clock.time(frame.timeMs)}${if (dev.squall.Clock.zone != dev.squall.Clock.Zone.UTC) " · " + zFmt.format(Date(frame.timeMs)) else ""} · ${ageText(age)}",
                             color = TextDim, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1,
                         )
                     }
@@ -365,7 +364,7 @@ private fun LightningChip(vm: AppModel) {
         n == null -> "No lightning within 50 mi · ${vm.flashes.count { vm.now - it.timeMs < vm.layers.lightningMinutes * 60_000L }} flashes on map"
         else -> {
             val mi = n.distKm * 0.621371
-            "Nearest strike %.0f mi %s · %s · %d in 5 min".format(mi, compass(n.bearing), ageText(n.ageMs), n.count5min)
+            "Nearest %.0f mi %s, %s · %d within 50 mi in 5 min".format(mi, compass(n.bearing), ageText(n.ageMs), n.count5min)
         }
     }
     val hot = n != null && n.distKm * 0.621371 < 10 && n.ageMs < 10 * 60_000
@@ -548,7 +547,7 @@ private fun Timeline(vm: AppModel) {
         Spacer(Modifier.width(6.dp))
         val f = frames.getOrNull(idx)
         Text(
-            f?.let { if (it.key.startsWith("live-")) "LIVE" else localFmt.format(Date(it.timeMs)) } ?: "",
+            f?.let { if (it.key.startsWith("live-")) "LIVE" else dev.squall.Clock.time(it.timeMs, withZone = false) } ?: "",
             color = if (f?.key?.startsWith("live-") == true) Color(0xFFFF5C5C) else Color.White, fontSize = 12.sp,
             fontFamily = FontFamily.Monospace, modifier = Modifier.widthIn(min = 64.dp),
         )

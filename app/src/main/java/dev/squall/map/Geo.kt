@@ -81,7 +81,7 @@ class City(val name: String, val lat: Double, val lon: Double, val pop: Int) {
     val wx = Merc.x(lon); val wy = Merc.y(lat)
 }
 
-class Site(val icao: String, val name: String, val state: String, val lat: Double, val lon: Double, val elevFt: Double) {
+class Site(val icao: String, val name: String, val state: String, val lat: Double, val lon: Double, val elevFt: Double, val tz: String? = null) {
     val id3 get() = icao.substring(1)
     val wx = Merc.x(lon); val wy = Merc.y(lat)
     /** FAA Terminal Doppler Weather Radar: short range, fast updates, reflectivity and velocity only. */
@@ -142,7 +142,7 @@ class BaseMap(
             }
             val sites = ctx.assets.open("sites.csv").bufferedReader().readLines().mapNotNull {
                 val p = it.split(',')
-                if (p.size < 6) null else Site(p[0], p[1], p[2], p[3].toDouble(), p[4].toDouble(), p[5].toDouble())
+                if (p.size < 6) null else Site(p[0], p[1], p[2], p[3].toDouble(), p[4].toDouble(), p[5].toDouble(), p.getOrNull(6)?.takeIf { it.isNotBlank() })
             }.sortedBy { it.icao }
             return BaseMap(
                 fill(ctx, "land.bin"), fill(ctx, "lakes.bin"),
