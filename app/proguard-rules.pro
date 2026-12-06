@@ -4,3 +4,12 @@
 -dontwarn org.tukaani.xz.**
 -dontwarn org.objectweb.asm.**
 -keep class org.apache.commons.compress.compressors.bzip2.** { *; }
+# Built-in adb client (GitHub build).
+-keep class io.github.muntashirakon.adb.** { *; }
+-keep class org.conscrypt.** { *; }
+-keep class org.bouncycastle.jcajce.provider.** { *; }
+-keep class org.bouncycastle.jce.provider.** { *; }
+-dontwarn org.bouncycastle.**
+-dontwarn org.conscrypt.**
+-dontwarn com.android.org.conscrypt.**
+-dontwarn org.apache.harmony.xnet.provider.jsse.**

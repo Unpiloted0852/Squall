@@ -16,13 +16,14 @@ import android.util.Log
 import android.widget.Toast
 import androidx.core.content.edit
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
 /**
  * Self-update from GitHub Releases: compares the latest release tag (vX.Y.Z) with this build and,
- * if newer, offers to download the attached APK and install it through Android's package installer.
+ * if newer, offers to download the attached APK and install it through Android's installer screen.
  */
 object Updater {
     private const val TAG = "Updater"
@@ -83,7 +84,8 @@ object Updater {
     }
 
     private fun startInstall(a: Activity, r: Release) {
-        if (!a.packageManager.canRequestPackageInstalls()) {
+        val viaAdb = CarAccess.SUPPORTED && CarAccess.paired(a)
+        if (!viaAdb && !a.packageManager.canRequestPackageInstalls()) {
             Toast.makeText(a, "Allow Squall to install updates, then tap Update again", Toast.LENGTH_LONG).show()
             a.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${a.packageName}")))
             prefs(a).edit { putLong("update_last_check", 0) }
@@ -92,49 +94,93 @@ object Updater {
         Toast.makeText(a, "Downloading v${r.version}…", Toast.LENGTH_SHORT).show()
         val ctx = a.applicationContext
         Thread {
-            val pi = ctx.packageManager.packageInstaller
-            var lastError: Exception? = null
-            // A download can drop on a weak connection: try a few times before giving up.
-            for (attempt in 1..3) {
-                var id = -1
-                try {
-                    val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-                    params.setAppPackageName(ctx.packageName)
-                    if (Build.VERSION.SDK_INT >= 31) {
-                        params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-                    }
-                    id = pi.createSession(params)
-                    pi.openSession(id).use { session ->
-                        val conn = URL(r.apkUrl).openConnection() as HttpURLConnection
-                        conn.instanceFollowRedirects = true
-                        conn.connectTimeout = 15_000; conn.readTimeout = 30_000
-                        var got = 0L
-                        try {
-                            if (conn.responseCode != 200) throw IOException("server answered ${conn.responseCode}")
-                            conn.inputStream.use { input ->
-                                session.openWrite("squall.apk", 0, if (r.apkSize > 0) r.apkSize else -1).use { out ->
-                                    got = input.copyTo(out, 64 * 1024)
-                                    session.fsync(out)
-                                }
-                            }
-                        } finally { conn.disconnect() }
-                        if (r.apkSize > 0 && got < r.apkSize) throw IOException("download incomplete ($got of ${r.apkSize} bytes)")
-                        val status = PendingIntent.getBroadcast(
-                            ctx, id, Intent(ctx, InstallReceiver::class.java),
-                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-                        )
-                        session.commit(status.intentSender)
-                    }
-                    return@Thread
-                } catch (e: Exception) {
-                    lastError = e
-                    Log.e(TAG, "update attempt $attempt failed", e)
-                    if (id >= 0) runCatching { pi.abandonSession(id) }
-                    if (attempt < 3) try { Thread.sleep(2000L * attempt) } catch (_: InterruptedException) { break }
-                }
+            val apk = try { download(ctx, r) } catch (e: Exception) {
+                main.post { Toast.makeText(ctx, "Update failed: ${e.message ?: "unknown error"}", Toast.LENGTH_LONG).show() }
+                return@Thread
             }
-            main.post { Toast.makeText(ctx, "Update failed: ${lastError?.message ?: "unknown error"}", Toast.LENGTH_LONG).show() }
+            if (!viaAdb) { installWithSession(ctx, apk); return@Thread }
+            // Through wireless debugging, so Android Auto keeps listing Squall on the car screen.
+            try {
+                CarAccess.install(ctx, apk)
+            } catch (e: Exception) {
+                Log.w(TAG, "install through wireless debugging failed", e)
+                main.post { if (!a.isFinishing) askInstallAnyway(a, apk) }
+            }
         }.start()
+    }
+
+    /** Wireless debugging couldn't be reached (no Wi-Fi, usually): the user picks what to do. */
+    private fun askInstallAnyway(a: Activity, apk: File) {
+        AlertDialog.Builder(a)
+            .setTitle("Install without car access?")
+            .setMessage(
+                "To keep Squall on your car screen, updates install through wireless debugging, which needs Wi-Fi. " +
+                    "Connect to Wi-Fi and tap Update again, or install now and tap \"Fix car access\" in Settings later."
+            )
+            .setPositiveButton("Install now") { _, _ ->
+                if (a.packageManager.canRequestPackageInstalls()) Thread { installWithSession(a.applicationContext, apk) }.start()
+                else a.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${a.packageName}")))
+            }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    /** Downloads the release APK into the cache, retrying a few times on a weak connection. */
+    private fun download(ctx: Context, r: Release): File {
+        val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val file = File(dir, "squall-${r.version}.apk")
+        var lastError: Exception? = null
+        for (attempt in 1..3) {
+            try {
+                val conn = URL(r.apkUrl).openConnection() as HttpURLConnection
+                conn.instanceFollowRedirects = true
+                conn.connectTimeout = 15_000; conn.readTimeout = 30_000
+                val got = try {
+                    if (conn.responseCode != 200) throw IOException("server answered ${conn.responseCode}")
+                    conn.inputStream.use { input -> file.outputStream().use { input.copyTo(it, 64 * 1024) } }
+                } finally { conn.disconnect() }
+                if (r.apkSize > 0 && got < r.apkSize) throw IOException("download incomplete ($got of ${r.apkSize} bytes)")
+                return file
+            } catch (e: Exception) {
+                lastError = e
+                Log.e(TAG, "download attempt $attempt failed", e)
+                if (attempt < 3) try { Thread.sleep(2000L * attempt) } catch (_: InterruptedException) { break }
+            }
+        }
+        file.delete()
+        throw lastError ?: IOException("download failed")
+    }
+
+    /** Installs through a PackageInstaller session (Android Auto won't list Squall on real cars after this). */
+    private fun installWithSession(ctx: Context, apk: File) {
+        val pi = ctx.packageManager.packageInstaller
+        var id = -1
+        try {
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            params.setAppPackageName(ctx.packageName)
+            if (Build.VERSION.SDK_INT >= 31) {
+                params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+            id = pi.createSession(params)
+            pi.openSession(id).use { session ->
+                apk.inputStream().use { input ->
+                    session.openWrite("squall.apk", 0, apk.length()).use { out ->
+                        input.copyTo(out, 64 * 1024)
+                        session.fsync(out)
+                    }
+                }
+                val status = PendingIntent.getBroadcast(
+                    ctx, id, Intent(ctx, InstallReceiver::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                )
+                session.commit(status.intentSender)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "session install failed", e)
+            if (id >= 0) runCatching { pi.abandonSession(id) }
+            main.post { Toast.makeText(ctx, "Update failed: ${e.message ?: "unknown error"}", Toast.LENGTH_LONG).show() }
+        }
     }
 
     /** Receives the installer's result; shows Android's confirmation screen when it asks for one. */

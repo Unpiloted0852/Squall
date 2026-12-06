@@ -83,6 +83,13 @@ android {
         noCompress += listOf("bin")
     }
 
+    // BouncyCastle data files for post-quantum ciphers the adb client never uses, and Conscrypt for
+    // x86 (emulators); phones are ARM.
+    packaging {
+        resources.excludes += listOf("org/bouncycastle/pqc/**", "org/bouncycastle/x509/**")
+        jniLibs.excludes += listOf("lib/x86/libconscrypt_jni.so", "lib/x86_64/libconscrypt_jni.so")
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -106,6 +113,11 @@ dependencies {
     implementation("androidx.car.app:app:1.7.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.apache.commons:commons-compress:1.27.1")
+    // GitHub build only: a built-in adb client (wireless debugging) so Squall can install its own
+    // updates in a way Android Auto accepts on real cars. F-Droid builds don't include it.
+    "githubImplementation"("com.github.MuntashirAkon:libadb-android:3.1.1")
+    "githubImplementation"("org.conscrypt:conscrypt-android:2.5.3")
+    "githubImplementation"("org.bouncycastle:bcpkix-jdk15to18:1.81")
 
     testImplementation("junit:junit:4.13.2")
 }

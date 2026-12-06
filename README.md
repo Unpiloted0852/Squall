@@ -19,12 +19,14 @@ Weather radar and live lightning for Android.
 
 ## Android Auto
 
-Android Auto only shows apps installed from the Play Store unless you allow others. To use Squall Radar in the car:
+On a real car, Android Auto only lists apps whose install record names the Play Store. The GitHub build of Squall Radar can set this up for itself through Android's Wireless debugging (Android 11 or newer, on Wi-Fi). It takes a couple of minutes, once:
 
-1. Open Android Auto's settings on your phone (Squall Radar's Settings has a shortcut under Android Auto).
-2. Scroll to **Version** and tap it about 10 times, then confirm, to turn on developer settings.
-3. In the ⋮ menu, open **Developer settings** and turn on **Unknown sources**.
-4. Reconnect to the car; Squall Radar appears in the app launcher.
+1. In Squall Radar, open **Layers** and scroll to **Android Auto**.
+2. Turn on Developer options if you haven't (Settings → About phone → tap **Build number** 7 times). Squall shows a check mark when it's done.
+3. Tap **Start**. Turn on **Wireless debugging**, open it, and tap **Pair device with pairing code**.
+4. Type the 6-digit code into Squall's notification, then tap **Update** on the screen that pops up.
+
+After that, Squall installs its own updates the same way, so it stays on the car screen. It switches Wireless debugging on only for the moment it needs it. If an update was installed some other way, **Fix car access** in the same place puts it back. The connection is made with [libadb-android](https://github.com/MuntashirAkon/libadb-android) and only ever goes to your own phone.
 
 Data: NOAA NEXRAD, MRMS and GOES (via the NOAA Open Data program), National Weather Service, Deutscher Wetterdienst, Finnish Meteorological Institute, SMHI, Danish Meteorological Institute, Czech Hydrometeorological Institute, EUMETNET OPERA, Environment and Climate Change Canada, Natural Earth, US Census Bureau, OpenStreetMap contributors (tiles by OpenFreeMap).
 

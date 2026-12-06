@@ -1,12 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Only the GitHub build installs its own updates. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Granted through wireless debugging during car setup, so Squall can turn wireless debugging
+         on for a moment when it installs an update. -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.INSTALL_PACKAGE" />
+            <data android:mimeType="application/vnd.android.package-archive" android:scheme="content" />
+        </intent>
+    </queries>
 
     <application>
         <receiver
             android:name=".Updater$InstallReceiver"
             android:exported="false" />
+
+        <!-- Receives the wireless debugging pairing code typed into the setup notification. -->
+        <receiver
+            android:name=".CarAccess$PairReceiver"
+            android:exported="false" />
+
+        <!-- Hands the downloaded update to Android's installer screen. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_paths" />
+        </provider>
     </application>
 </manifest>
