@@ -186,7 +186,7 @@ fun SiteSheet(vm: AppModel, onPick: (Site) -> Unit, onDismiss: () -> Unit) {
                 ) {
                     Text(s.icao, color = if (sel) Accent else Color.White, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.width(60.dp))
                     Text(s.label, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                    if (ref != null) Text("%.0f mi".format(d * 0.621371), color = TextDim, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                    if (ref != null) Text(dev.squall.Units.dist(d), color = TextDim, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                 }
             }
         }
@@ -216,7 +216,7 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                 listOf(2 to "All", 1 to "Selected only", 0 to "Hidden").forEach { (m, n) -> Chip(n, l.siteMode == m) { vm.updateLayers(l.copy(siteMode = m)) } }
             }
             if (l.siteMode == 2) Toggle("Airport TDWR radars", "Short-range FAA radars near major airports", l.tdwr) { vm.updateLayers(l.copy(tdwr = it)) }
-            Toggle("Range rings", "Every 50 km from the selected radar", l.rings) { vm.updateLayers(l.copy(rings = it)) }
+            Toggle("Range rings", "Every 50 ${dev.squall.Units.dist.label} from the selected radar", l.rings) { vm.updateLayers(l.copy(rings = it)) }
 
             SectionTitle("Map")
             Toggle("Pure black background", "True black land for OLED screens", l.oled) { vm.updateLayers(l.copy(oled = it)) }
@@ -265,6 +265,20 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                 Text("Loop speed", color = TextDim, fontSize = 12.sp, modifier = Modifier.width(84.dp))
                 listOf(1 to "Slow", 2 to "Normal", 3 to "Fast", 4 to "Max").forEach { (s, n) -> Chip(n, vm.loopSpeed == s) { vm.loopSpeed = s; vm.updateLayers(l) } }
             }
+
+            SectionTitle("Units")
+            val uctx = androidx.compose.ui.platform.LocalContext.current
+            @Composable fun <T> UnitRow(title: String, all: List<T>, cur: T, label: (T) -> String, set: (T) -> Unit) {
+                Row(Modifier.padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, color = TextDim, fontSize = 12.sp, modifier = Modifier.width(84.dp))
+                    all.forEach { u -> Chip(label(u), u == cur) { set(u) } }
+                }
+            }
+            UnitRow("Distance", dev.squall.Units.Dist.entries, dev.squall.Units.dist, { it.label }) { dev.squall.Units.setDist(uctx, it) }
+            UnitRow("Speed", dev.squall.Units.Speed.entries, dev.squall.Units.speed, { it.label }) { dev.squall.Units.setSpeed(uctx, it) }
+            UnitRow("Height", dev.squall.Units.Height.entries, dev.squall.Units.height, { it.label }) { dev.squall.Units.setHeight(uctx, it) }
+            UnitRow("Temperature", dev.squall.Units.Temp.entries, dev.squall.Units.temp, { it.label }) { dev.squall.Units.setTemp(uctx, it) }
+            Text("Speed is for velocity; height is for beam height, radar elevation and echo tops.", color = TextDim, fontSize = 11.5.sp)
 
             SectionTitle("Clock")
             val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -422,17 +436,17 @@ fun StationSheet(vm: AppModel, s: Site, onSelect: () -> Unit, onDismiss: () -> U
         Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
             SectionTitle("Site")
             InfoRow("Location", "%.4f°, %.4f°".format(s.lat, s.lon))
-            InfoRow("Elevation", "%.0f ft (%.0f m)".format(s.elevFt, s.elevFt * 0.3048))
+            InfoRow("Elevation", dev.squall.Units.height(s.elevFt))
             if (s.network == dev.squall.data.Network.ECCC) InfoRow("Data", "ECCC 1 km precipitation mosaic, shown as reflectivity")
             vm.myLoc?.let { (la, lo) ->
                 val km = Earth.distanceKm(la, lo, s.lat, s.lon)
-                InfoRow("From you", "%.0f mi (%.0f km), %s".format(km / 1.609, km, compass(Earth.bearingDeg(la, lo, s.lat, s.lon))))
+                InfoRow("From you", "%s, %s".format(dev.squall.Units.dist(km), compass(Earth.bearingDeg(la, lo, s.lat, s.lon))))
             }
             if (frame != null) {
                 SectionTitle("Current scan")
                 InfoRow("Product", frame.product.name)
                 InfoRow("Tilt", "%.1f°".format(frame.elevation))
-                InfoRow("Range", "%.0f mi (%.0f km)".format(frame.maxRangeKm / 1.609, frame.maxRangeKm))
+                InfoRow("Range", dev.squall.Units.dist(frame.maxRangeKm.toDouble()))
                 if (frame.vcp > 0) InfoRow("VCP", frame.vcp.toString())
                 InfoRow("Scan time", dev.squall.Clock.time(frame.timeMs, seconds = true))
             }

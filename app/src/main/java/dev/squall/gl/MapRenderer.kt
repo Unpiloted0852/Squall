@@ -73,6 +73,9 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
     @Volatile var flashTimeMs: Long? = null
     @Volatile var alerts: List<AlertShape> = emptyList()
     @Volatile var ringCenter: Pair<Double, Double>? = null
+    /** Range ring spacing in km: 50 of the user's distance unit. */
+    @Volatile var ringStepKm = 50.0
+    private var ringStepSrc = 0.0
     /** Radar (lat, lon) and the range its data reaches, in km. */
     @Volatile var rangeCircle: Triple<Double, Double, Double>? = null
     @Volatile var marks: MapMarks? = null
@@ -552,11 +555,11 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
 
     private fun drawRings(c: Cam) {
         val center = ringCenter ?: return
-        if (center != ringSrc) {
-            ringSrc = center
+        if (center != ringSrc || ringStepKm != ringStepSrc) {
+            ringSrc = center; ringStepSrc = ringStepKm
             val (lat, lon) = center
             val pts = ArrayList<Float>()
-            for (rk in listOf(50.0, 100.0, 150.0, 200.0, 250.0, 300.0)) {
+            for (rk in (1..6).map { it * ringStepKm }) {
                 var px = 0.0; var py = 0.0
                 for (i in 0..180) {
                     val a = Math.toRadians(i * 2.0)

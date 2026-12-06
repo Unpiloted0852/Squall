@@ -125,7 +125,7 @@ object RadarInfo {
             add("dBZ0 short H / V", pair(perf?.measure("shortPulseHorizontaldBZ0"), perf?.measure("shortPulseVerticaldBZ0"), "%.1f dBZ"))
             add("dBZ0 long H / V", pair(perf?.measure("longPulseHorizontaldBZ0"), perf?.measure("longPulseVerticaldBZ0"), "%.1f dBZ"))
             add("Noise short / long", pair(perf?.measure("horizontalShortPulseNoise"), perf?.measure("horizontalLongPulseNoise"), "%.1f dBm"))
-            add("Noise temperature", perf?.measure("horizontalNoiseTemperature")?.let { "%.1f °C".format(it) })
+            add("Noise temperature", perf?.measure("horizontalNoiseTemperature")?.let { dev.squall.Units.temp(it) })
             add("Linearity", perf?.num("linearity")?.let { "%.4f".format(it) })
             add("Dynamic range", perf?.measure("dynamicRange")?.let { "%.0f dB".format(it) })
         })
@@ -166,7 +166,7 @@ object RadarInfo {
     private fun JSONObject.measure(k: String): Double? = (optJSONObject(k)?.opt("value") as? Number)?.toDouble()
 
     private fun trim(d: Double) = if (d == Math.floor(d)) d.toLong().toString() else d.toString()
-    private fun temp(c: Double) = "%.0f °F (%.1f °C)".format(c * 9 / 5 + 32, c)
+    private fun temp(c: Double) = dev.squall.Units.temp(c)
     private fun pair(a: Double?, b: Double?, f: String) = if (a == null && b == null) null else "${a?.let { f.format(it) } ?: "–"} / ${b?.let { f.format(it) } ?: "–"}"
 
     private fun time(s: String?): String? {

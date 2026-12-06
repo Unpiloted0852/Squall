@@ -152,7 +152,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
 
         // Feed the renderer whenever its inputs change.
         val mv = mapView
-        LaunchedEffect(mv, frame, vm.frames, vm.layers, vm.flashBuf, vm.alertShapes, vm.site) {
+        LaunchedEffect(mv, frame, vm.frames, vm.layers, vm.flashBuf, vm.alertShapes, vm.site, dev.squall.Units.dist) {
             mv ?: return@LaunchedEffect
             mv.renderer.frame = frame
             mv.renderer.keepKeys = vm.frames.map { it.key }.toSet()
@@ -161,6 +161,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             mv.renderer.flashTimeMs = vm.viewTimeMs
             mv.renderer.alerts = vm.alertShapes
             mv.renderer.ringCenter = vm.site?.let { it.lat to it.lon }
+            mv.renderer.ringStepKm = 50.0 / dev.squall.Units.dist.perKm
             // The edge of the data actually received for this radar, product and tilt.
             mv.renderer.rangeCircle = frame?.takeIf { vm.layers.siteMode > 0 && it.maxRangeKm > 0 }?.let { Triple(it.lat, it.lon, it.maxRangeKm.toDouble()) }
             mv.requestRender()
@@ -361,10 +362,9 @@ private fun LightningChip(vm: AppModel) {
     val text = when {
         vm.lightningError || stale -> "Lightning feed delayed — retrying"
         vm.lightningAt == 0L -> "Loading lightning…"
-        n == null -> "No lightning within 50 mi · ${vm.flashes.count { vm.now - it.timeMs < vm.layers.lightningMinutes * 60_000L }} flashes on map"
+        n == null -> "No lightning within ${dev.squall.Units.dist(80.0)} · ${vm.flashes.count { vm.now - it.timeMs < vm.layers.lightningMinutes * 60_000L }} flashes on map"
         else -> {
-            val mi = n.distKm * 0.621371
-            "Nearest %.0f mi %s, %s · %d within 50 mi in 5 min".format(mi, compass(n.bearing), ageText(n.ageMs), n.count5min)
+            "Nearest %s %s, %s · %d within %s in 5 min".format(dev.squall.Units.dist(n.distKm), compass(n.bearing), ageText(n.ageMs), n.count5min, dev.squall.Units.dist(80.0))
         }
     }
     val hot = n != null && n.distKm * 0.621371 < 10 && n.ageMs < 10 * 60_000
@@ -436,11 +436,9 @@ private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset,
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(value, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    val beamFt = (Earth.beamHeightKm(slant, frame.elevation.toDouble()) * 3280.84 + frame.heightFt).toInt()
-                    val nm = gr / 1.852
-                    val sub = if (frame.product.tilted)
-                        "%.0f nm %s of %s (%03.0f°) · beam %,d ft MSL".format(nm, compass(az), vm.site?.icao ?: "", az, beamFt)
-                    else "%.0f nm %s of %s (%03.0f°)".format(nm, compass(az), vm.site?.icao ?: "", az)
+                    val beamFt = Earth.beamHeightKm(slant, frame.elevation.toDouble()) * 3280.84 + frame.heightFt
+                    val where = "%s %s of %s (%03.0f°)".format(dev.squall.Units.dist(gr), compass(az), vm.site?.icao ?: "", az)
+                    val sub = if (frame.product.tilted) "$where · beam ${dev.squall.Units.height(beamFt)} MSL" else where
                     Text(sub, color = TextDim, fontSize = 11.5.sp)
                 }
             } else Text("No radar data", color = Color.White, modifier = Modifier.weight(1f))
@@ -449,7 +447,7 @@ private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset,
         Spacer(Modifier.height(4.dp))
         val lf = vm.flashes.count { Earth.distanceKm(lat, lon, it.lat.toDouble(), it.lon.toDouble()) < 10 && vm.now - it.timeMs < 15 * 60_000 }
         Text(
-            "%.4f, %.4f%s".format(lat, lon, if (vm.layers.lightning) " · $lf flashes within 10 km (15 min)" else ""),
+            "%.4f, %.4f%s".format(lat, lon, if (vm.layers.lightning) " · $lf flashes within ${dev.squall.Units.dist(10.0)} (15 min)" else ""),
             color = TextDim, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
         )
         vm.alertAt(lat, lon)?.let { a ->
@@ -485,12 +483,13 @@ private fun MeasureCard(from: Pair<Double, Double>?, cam: Cam, frame: RadarFrame
                 else {
                     val km = Earth.distanceKm(from.first, from.second, cam.lat, cam.lon)
                     val brg = Earth.bearingDeg(from.first, from.second, cam.lat, cam.lon)
-                    Text("%.1f mi  ·  %.1f nm  ·  %.1f km".format(km * 0.621371, km / 1.852, km), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(dev.squall.Units.dist(km, 1), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(dev.squall.Units.Dist.entries.filter { it != dev.squall.Units.dist }.joinToString("  ·  ") { "%.1f %s".format(km * it.perKm, it.label) }, color = TextDim, fontSize = 12.sp)
                     // Centred on the radar: rough height of the current beam at this range.
                     if (site != null && frame != null && from.first == site.lat && from.second == site.lon) {
                         val slant = km / kotlin.math.cos(Math.toRadians(frame.elevation.toDouble()))
-                        val ft = (Earth.beamHeightKm(slant, frame.elevation.toDouble()) * 3280.84 + frame.heightFt).toInt()
-                        Text("%.1f° beam at this range: about %,d ft MSL".format(frame.elevation, ft), color = Color(0xFFFFD54A), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        val ft = Earth.beamHeightKm(slant, frame.elevation.toDouble()) * 3280.84 + frame.heightFt
+                        Text("%.1f° beam at this range: about %s MSL".format(frame.elevation, dev.squall.Units.height(ft)), color = Color(0xFFFFD54A), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Text("Bearing %03.0f° %s  ·  tap to move the start, pan to move the end".format(brg, compass(brg)), color = TextDim, fontSize = 11.5.sp)
                 }
@@ -591,15 +590,15 @@ fun Legend(product: dev.squall.data.Product, frame: RadarFrame?) {
         }
         Box(Modifier.fillMaxWidth().height(16.dp)) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                for (t in product.legendTicks) {
+                for ((t, tl) in dev.squall.Units.legendTicks(product)) {
                     val frac = (t - lo) / (hi - lo)
-                    val label = if (product.kind == ProductKind.CC) "%.2f".format(t) else "%.0f".format(t)
+                    val label = if (product.kind == ProductKind.CC) "%.2f".format(t) else tl
                     Text(
                         label, color = TextDim, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace,
                         modifier = Modifier.offset(x = maxWidth * frac - 8.dp),
                     )
                 }
-                Text(product.unit, color = Color.White, fontSize = 9.5.sp, modifier = Modifier.align(Alignment.CenterEnd))
+                Text(dev.squall.Units.productUnit(product), color = Color.White, fontSize = 9.5.sp, modifier = Modifier.align(Alignment.CenterEnd))
             }
         }
     }

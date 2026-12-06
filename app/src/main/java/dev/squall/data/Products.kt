@@ -249,8 +249,8 @@ object Products {
         ProductKind.CC -> "%.3f".format(v)
         ProductKind.ZDR, ProductKind.KDP -> "%.2f %s".format(v, p.unit)
         ProductKind.REF -> "%.1f %s".format(v, p.unit)
-        ProductKind.VEL -> "%+.0f %s".format(v, p.unit)
+        ProductKind.VEL -> "%+.0f %s".format(dev.squall.Units.productValue(p.kind, v), dev.squall.Units.productUnit(p))
         ProductKind.VIL -> "%.1f %s".format(v, p.unit)
-        ProductKind.ET -> "%.0f %s".format(v, p.unit)
+        ProductKind.ET -> (if (dev.squall.Units.height == dev.squall.Units.Height.M) "%.1f %s" else "%.0f %s").format(dev.squall.Units.productValue(p.kind, v), dev.squall.Units.productUnit(p))
     }
 }

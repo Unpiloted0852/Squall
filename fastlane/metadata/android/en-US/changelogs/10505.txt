@@ -1,0 +1,2 @@
+- Units settings: distance (mi, km, nm), speed (kt, mph, m/s, km/h), height (ft, m) and temperature (°F, °C)
+- Range rings follow the distance unit
