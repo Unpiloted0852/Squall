@@ -1,7 +1,5 @@
 package dev.squall.data
 
-import dev.squall.map.Cam
-import dev.squall.map.Merc
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -10,18 +8,8 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.zip.GZIPInputStream
 import java.util.zip.Inflater
-import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
-
-/** Where a frame's data sits on the map when it is a latitude/longitude grid rather than a sweep. */
-class GridGeo(
-    /** Centre of the first (northernmost) row and first (westernmost) column, in degrees. */
-    val lat0: Double, val lon0: Double,
-    /** Size of one cell of the frame, in degrees. */
-    val dLat: Double, val dLon: Double,
-)
 
 /**
  * NOAA's MRMS (Multi-Radar Multi-Sensor) mosaic of every US radar: quality-controlled base
@@ -31,14 +19,29 @@ class GridGeo(
  * A whole grid is too big to keep for every loop frame, so the compressed data is kept and only
  * the part around the view is unpacked, at a resolution to suit the zoom.
  */
-object Mrms {
-    private const val BUCKET = "noaa-mrms-pds"
-    private const val PRODUCT = "MergedBaseReflectivityQC_00.50"
-    private val dayFmt = SimpleDateFormat("yyyyMMdd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
-    private val stampFmt = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+class Mrms private constructor(
+    /** The domain's folder in the bucket. */
+    private val domain: String, region: String, credit: String,
+    cols: Int, rows: Int, lat0: Double, lon0: Double, step: Double,
+) : CompositeSource("mrms-${domain.lowercase()}", region, credit, cols, rows, GridGeo(LatLon, lon0, lat0, step, step)) {
 
-    /** The largest piece unpacked at once, per side; also keeps within every phone's texture limit. */
-    private const val MAX_SIDE = 2048
+    companion object {
+        private const val BUCKET = "noaa-mrms-pds"
+        private const val PRODUCT = "MergedBaseReflectivityQC_00.50"
+        private val dayFmt = SimpleDateFormat("yyyyMMdd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        private val stampFmt = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+
+        // Each domain's grid, for choosing crops before any file has been read.
+        val CONUS = Mrms("CONUS", "US", "Composite of all US radars", 7000, 3500, 54.995, -129.995, 0.01)
+        val ALASKA = Mrms("ALASKA", "Alaska", "Composite of Alaska's radars", 5000, 2200, 71.995, -175.995, 0.01)
+        val HAWAII = Mrms("HAWAII", "Hawaii", "Composite of Hawaii's radars", 2600, 2200, 25.9975, -163.9975, 0.005)
+        val CARIB = Mrms("CARIB", "Caribbean", "Composite of Caribbean radars", 3000, 1500, 24.995, -89.995, 0.01)
+        val GUAM = Mrms("GUAM", "Guam", "Composite of Guam's radar", 2000, 1800, 17.9975, 140.0025, 0.005)
+
+        private val raws = object : LinkedHashMap<String, Raw>(32, 0.75f, true) {
+            override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Raw>) = size > 40
+        }
+    }
 
     /** One mosaic, still compressed: the PNG's zlib stream plus how to turn its numbers into dBZ. */
     class Raw(
@@ -47,51 +50,14 @@ object Mrms {
         val ref: Float, val binScale: Int, val decScale: Int, val zlib: ByteArray,
     )
 
-    /** A part of the grid to unpack: columns [c0, c1) and rows [r0, r1), every [step]th cell (max of each block). */
-    data class Crop(val c0: Int, val r0: Int, val c1: Int, val r1: Int, val step: Int, val view: IntArray) {
-        val id get() = "$c0,$r0,$c1,$r1,$step"
-        /** Whether this piece still serves the view [w] was made for, at a fitting resolution. */
-        fun serves(w: Crop): Boolean =
-            c0 <= w.view[0] && r0 <= w.view[1] && c1 >= w.view[2] && r1 >= w.view[3] &&
-                step < 2 * w.step && w.step < 3 * step
-        override fun equals(other: Any?) = other is Crop && other.id == id
-        override fun hashCode() = id.hashCode()
-    }
-
-    // Grid of the CONUS mosaic, for choosing crops before any file has been read.
-    private const val COLS = 7000; private const val ROWS = 3500
-    private const val LAT0 = 54.995; private const val LON0 = -129.995; private const val STEP = 0.01
-
-    /** The piece of the grid to unpack for the view [c], or null when the view is outside the mosaic. */
-    fun cropFor(c: Cam): Crop? {
-        val west = Merc.lon(c.toWorldX(0f)); val east = west + (c.width / c.scale) * 360.0
-        val north = Merc.lat(c.toWorldY(0f)); val south = Merc.lat(c.toWorldY(c.height.toFloat()))
-        fun col(lon: Double) = floor((lon - LON0) / STEP + 0.5)
-        fun row(lat: Double) = floor((LAT0 - lat) / STEP + 0.5)
-        val vc0 = col(west); val vc1 = col(east); val vr0 = row(north); val vr1 = row(south)
-        if (vc1 < 0 || vc0 >= COLS || vr1 < 0 || vr0 >= ROWS) return null
-        // Unpack a view's width beyond each side, so panning a little doesn't need another pass.
-        val w = vc1 - vc0; val h = vr1 - vr0
-        val c0 = (vc0 - w).coerceIn(0.0, COLS.toDouble()).toInt(); val c1 = (vc1 + w).coerceIn(0.0, COLS.toDouble()).toInt()
-        val r0 = (vr0 - h).coerceIn(0.0, ROWS.toDouble()).toInt(); val r1 = (vr1 + h).coerceIn(0.0, ROWS.toDouble()).toInt()
-        // About one grid cell per screen pixel, and never more than MAX_SIDE cells a side.
-        val perPx = w / c.width
-        val step = max(max(1, floor(perPx).toInt()), ceil(max(c1 - c0, r1 - r0) / MAX_SIDE.toDouble()).toInt())
-        val view = intArrayOf(
-            vc0.coerceIn(0.0, COLS.toDouble()).toInt(), vr0.coerceIn(0.0, ROWS.toDouble()).toInt(),
-            vc1.coerceIn(0.0, COLS.toDouble()).toInt(), vr1.coerceIn(0.0, ROWS.toDouble()).toInt(),
-        )
-        return Crop(c0, r0, c1, r1, step, view)
-    }
-
     private fun timeOf(key: String): Long? = runCatching {
         synchronized(stampFmt) { stampFmt.parse(key.substringAfterLast('_').substringBefore(".grib2"))!!.time }
     }.getOrNull()
 
-    private fun prefix(dayMs: Long) = "CONUS/$PRODUCT/${synchronized(dayFmt) { dayFmt.format(dayMs) }}/"
+    private fun prefix(dayMs: Long) = "$domain/$PRODUCT/${synchronized(dayFmt) { dayFmt.format(dayMs) }}/"
 
     /** The newest [count] mosaics, oldest first. */
-    suspend fun latest(count: Int): List<FrameRef> {
+    override suspend fun latest(count: Int): List<FrameRef> {
         val now = System.currentTimeMillis()
         val out = ArrayList<FrameRef>()
         for (back in 0..1) {
@@ -103,13 +69,9 @@ object Mrms {
     }
 
     /** Mosaics newer than [after]. */
-    suspend fun since(after: FrameRef?): List<FrameRef> {
+    override suspend fun since(after: FrameRef?): List<FrameRef> {
         val keys = Net.s3List(BUCKET, prefix(System.currentTimeMillis()), startAfter = after?.key)
         return keys.mapNotNull { k -> timeOf(k)?.let { FrameRef(k, it) } }.filter { after == null || it.timeMs > after.timeMs }
-    }
-
-    private val raws = object : LinkedHashMap<String, Raw>(32, 0.75f, true) {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Raw>) = size > 40
     }
 
     /** The mosaic for [ref], downloaded once and kept compressed. */
@@ -122,7 +84,7 @@ object Mrms {
     }
 
     /** The frame for [ref], unpacked for [crop]. */
-    suspend fun load(ref: FrameRef, crop: Crop): RadarFrame {
+    override suspend fun load(ref: FrameRef, crop: Crop): RadarFrame {
         val r = raw(ref)
         return withContext(Dispatchers.Default) { frame(r, ref.key, crop) }
     }
@@ -177,13 +139,10 @@ object Mrms {
         val r0 = crop.r0.coerceIn(0, r.rows); val r1 = crop.r1.coerceIn(r0, r.rows)
         val cw = max(1, (c1 - c0 + s - 1) / s); val ch = max(1, (r1 - r0 + s - 1) / s)
 
-        // Value lookup: stored number -> data level (2 + half-dB steps from -32 dBZ; 0 = nothing).
+        // Value lookup: stored number -> data level.
         val lut = ByteArray(65536)
         val mul = Math.pow(2.0, r.binScale.toDouble()); val div = Math.pow(10.0, r.decScale.toDouble())
-        for (x in 0 until 65536) {
-            val v = (r.ref + x * mul) / div
-            lut[x] = if (v < -30.0) 0 else (2 + Math.round((v.coerceAtMost(94.5) + 32.0) / 0.5)).toInt().coerceIn(2, 255).toByte()
-        }
+        for (x in 0 until 65536) lut[x] = level((r.ref + x * mul) / div)
 
         val out = ByteArray(cw * ch)
         val rowBytes = r.cols * 2
@@ -222,18 +181,8 @@ object Mrms {
             }
         } finally { inf.end() }
 
-        val values = FloatArray(256) { Float.NaN }
-        for (c in 2..255) values[c] = -32f + (c - 2) * 0.5f
-        val palette = IntArray(256) { c -> if (values[c].isNaN()) 0 else Products.color(ProductKind.REF, values[c]) }
-        val geo = GridGeo(
-            r.lat0 - (r0 + (s - 1) / 2.0) * r.dLat, r.lon0 + (c0 + (s - 1) / 2.0) * r.dLon,
-            r.dLat * s, r.dLon * s,
-        )
-        val midLat = geo.lat0 - geo.dLat * ch / 2; val midLon = geo.lon0 + geo.dLon * cw / 2
-        return RadarFrame(
-            "mrms|${crop.id}|$key", Products.REF, r.timeMs, midLat, midLon, 0, 0f, 0,
-            ch, cw, 0f, 0f, out, ShortArray(3600) { -1 }, values, BooleanArray(256), palette, geo,
-        )
+        val g = cropGeo(crop, r.lon0, r.lat0, r.dLon, r.dLat)
+        return frame("${crop.id}|$key", r.timeMs, out, cw, ch, g)
     }
 
     /** PNG row filters, two bytes per pixel. [line] starts with the filter type. */

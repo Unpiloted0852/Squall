@@ -10,6 +10,9 @@ import androidx.lifecycle.viewModelScope
 import dev.squall.data.Alert
 import dev.squall.data.AlertFeed
 import dev.squall.data.Flash
+import dev.squall.data.CompositeSource
+import dev.squall.data.Composites
+import dev.squall.data.Crop
 import dev.squall.data.Mrms
 import dev.squall.data.FrameRef
 import dev.squall.data.LightningFeed
@@ -181,6 +184,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun showComposite(on: Boolean) {
         if (on == composite) return
         composite = on
+        if (on) { compSource = null; compCrop = null }
         prefs.edit().putBoolean("composite", on).apply()
         reloadRadar()
     }
@@ -344,46 +348,53 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---- Multi-radar composite (MRMS) ----
+    // ---- Multi-radar composites (MRMS, OPERA) ----
 
+    /** The network whose composite is showing (picked from the view). */
+    var compSource by mutableStateOf<CompositeSource?>(null); private set
     /** The part of the mosaic unpacked for the current view. */
-    private var mrmsCrop: Mrms.Crop? = null
+    private var compCrop: Crop? = null
     private var recropJob: Job? = null
     /** Whether the whole loop finished loading (a pause part-way through must not keep a short loop). */
-    private var mrmsFull = false
+    private var compFull = false
+
+    private fun outside() = "No composite covers this area"
 
     private fun reloadComposite(resume: Boolean) {
-        val key = "MRMS/$loopCount"
+        val src = compSource ?: cam?.let { Composites.pick(it) } ?: Mrms.CONUS
+        val key = "COMP/${src.id}/$loopCount"
         radarJob?.cancel(); liveJob?.cancel(); recropJob?.cancel()
-        val reuse = resume && key == selKey && frames.isNotEmpty() && mrmsFull
+        val reuse = resume && key == selKey && frames.isNotEmpty() && compFull
         selKey = key
+        if (compSource != src) compCrop = null
+        compSource = src
         live = null; sweep = null; liveAz = null
         if (!reuse) { stopLoop(); frames = emptyList(); frameIndex = -1 }
         radarJob = viewModelScope.launch {
             try {
-                val crop = mrmsCrop ?: cam?.let { Mrms.cropFor(it) }
-                if (crop == null) { error = "The composite covers the US only"; loading = false; return@launch }
-                mrmsCrop = crop
+                val crop = compCrop ?: cam?.let { src.cropFor(it) }
+                if (crop == null) { error = outside(); loading = false; return@launch }
+                compCrop = crop
                 if (!reuse) {
-                    loading = true; error = null; mrmsFull = false
-                    val refs = Mrms.latest(loopCount)
+                    loading = true; error = null; compFull = false
+                    val refs = src.latest(loopCount)
                     if (refs.isEmpty()) { error = "No composite data right now"; loading = false; return@launch }
-                    val newest = Mrms.load(refs.last(), crop)
+                    val newest = src.load(refs.last(), crop)
                     frames = listOf(newest)
                     val gate = Semaphore(2)
                     val older = refs.dropLast(1).map { r ->
-                        async { gate.withPermit { runCatching { Mrms.load(r, mrmsCrop ?: crop) }.getOrNull() } }
+                        async { gate.withPermit { runCatching { src.load(r, compCrop ?: crop) }.getOrNull() } }
                     }.awaitAll().filterNotNull()
                     frames = (older + frames).sortedBy { it.timeMs }
-                    loading = false; mrmsFull = true
+                    loading = false; compFull = true
                     ensureHistory()
                 }
-                var last: FrameRef? = frames.lastOrNull()?.let { FrameRef(it.key.substringAfter('|').substringAfter('|'), it.timeMs) }
+                var last: FrameRef? = frames.lastOrNull()?.let { FrameRef(CompositeSource.parseKey(it.key).second, it.timeMs) }
                 while (isActive) {
                     delay(30_000)
-                    val fresh = runCatching { Mrms.since(last) }.getOrDefault(emptyList())
+                    val fresh = runCatching { src.since(last) }.getOrDefault(emptyList())
                     for (r in fresh) {
-                        val f = runCatching { Mrms.load(r, mrmsCrop ?: crop) }.getOrNull() ?: continue
+                        val f = runCatching { src.load(r, compCrop ?: crop) }.getOrNull() ?: continue
                         val wasLatest = frameIndex !in displayFrames.indices || frameIndex == displayFrames.lastIndex
                         frames = (frames + f).sortedBy { it.timeMs }.takeLast(loopCount)
                         if (!playing && wasLatest) frameIndex = -1
@@ -401,25 +412,28 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * The map moved: if the unpacked part of the composite no longer covers the view at a
-     * fitting resolution, unpack every frame again for the new view (the one on screen first).
+     * The map moved: switch network if the view is now over another one's area; otherwise, if
+     * the unpacked part no longer covers the view at a fitting resolution, unpack every frame
+     * again for the new view (the one on screen first).
      */
     fun compositeView(c: Cam) {
         if (!composite) return
-        val want = Mrms.cropFor(c)
-        if (want == null) { if (frames.isNotEmpty()) error = "The composite covers the US only"; return }
-        val cur = mrmsCrop
+        val src = Composites.pick(c, compSource)
+        if (src == null) { if (frames.isNotEmpty()) error = outside(); return }
+        if (src != compSource) { compSource = src; compCrop = src.cropFor(c); reloadComposite(false); return }
+        val want = src.cropFor(c) ?: run { error = outside(); return }
+        val cur = compCrop
         if (cur != null && cur.serves(want)) return
-        mrmsCrop = want
+        compCrop = want
         if (frames.isEmpty()) { reloadComposite(false); return }
-        if (error?.contains("US only") == true) error = null
+        if (error == outside()) error = null
         recropJob?.cancel()
         recropJob = viewModelScope.launch {
             val shown = current
             val order = listOfNotNull(shown) + frames.filter { it !== shown }.reversed()
             for (f in order) {
-                val ref = FrameRef(f.key.substringAfter('|').substringAfter('|'), f.timeMs)
-                val nf = runCatching { Mrms.load(ref, want) }.getOrNull() ?: continue
+                val ref = FrameRef(CompositeSource.parseKey(f.key).second, f.timeMs)
+                val nf = runCatching { src.load(ref, want) }.getOrNull() ?: continue
                 frames = frames.map { if (it.timeMs == nf.timeMs) nf else it }
             }
         }
@@ -735,6 +749,21 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             myLoc?.let { (la, lo) -> nearestSite(la, lo)?.let(::selectSite) }
         }
         updateNearest()
+    }
+
+    /**
+     * With the composite zoomed in past its own detail (cells a few dp across), the radar near
+     * the middle of the view that would show it better, if one is close enough.
+     */
+    fun localRadarFor(c: Cam): Site? {
+        val src = compSource ?: return null
+        if (!composite) return null
+        val cellKm = if (src.geo.proj is dev.squall.data.LatLon) src.geo.dy * 111.2 else src.geo.dy / 1000.0
+        val kmPerPx = 40075.0 * kotlin.math.cos(Math.toRadians(c.lat)) / c.scale
+        if (cellKm / kmPerPx / c.density < 3.0) return null
+        return base?.sites?.filter { !it.tdwr }
+            ?.minByOrNull { Earth.distanceKm(c.lat, c.lon, it.lat, it.lon) }
+            ?.takeIf { Earth.distanceKm(c.lat, c.lon, it.lat, it.lon) < 150 }
     }
 
     /** Nearest full NEXRAD (TDWRs are short-range and lack dual-pol products). */

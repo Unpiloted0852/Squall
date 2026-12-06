@@ -534,6 +534,8 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         }
     }
 
+    private val gridBounds = HashMap<String, DoubleArray>()
+
     private fun drawRadar(f: RadarFrame, c: Cam, opacity: Float) {
         if (f.grid != null) return drawGrid(f, f.grid, c, opacity)
         val g = upload(f)
@@ -574,12 +576,13 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         glDrawArrays(GL_TRIANGLES, 0, 6)
     }
 
-    /** A latitude/longitude grid (the multi-radar composite): one quad, looked up per pixel. */
+    /** A grid (a multi-radar composite): one quad over its bounds, each pixel projected and looked up. */
     private fun drawGrid(f: RadarFrame, geo: dev.squall.data.GridGeo, c: Cam, opacity: Float) {
         val g = upload(f)
-        // Corners of the grid's cells, in world units relative to its north-west corner.
-        val west = geo.lon0 - geo.dLon / 2; val east = west + geo.dLon * f.nBins
-        val north = geo.lat0 + geo.dLat / 2; val south = north - geo.dLat * f.nRadials
+        // A box around the grid's cells, in world units relative to its north-west corner.
+        val b = gridBounds.getOrPut(f.key) { geo.bounds(f.nBins, f.nRadials) }
+        if (gridBounds.size > 64) gridBounds.keys.retainAll(setOf(f.key))
+        val west = b[1]; val east = b[3]; val north = b[2]; val south = b[0]
         val ox = Merc.x(west); val oy = Merc.y(north)
         val x1 = (Merc.x(east) - ox).toFloat(); val y1 = (Merc.y(south) - oy).toFloat()
         val q = floatArrayOf(0f, 0f, x1, 0f, x1, y1, 0f, 0f, x1, y1, 0f, y1)
@@ -590,7 +593,14 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         glUniform2f(glGetUniformLocation(p, "u_half"), w / 2f, h / 2f)
         glUniform1f(glGetUniformLocation(p, "u_ang"), ang)
         glUniform2f(glGetUniformLocation(p, "u_origin"), ox.toFloat(), oy.toFloat())
-        glUniform4f(glGetUniformLocation(p, "u_geo"), west.toFloat(), north.toFloat(), geo.dLon.toFloat(), geo.dLat.toFloat())
+        glUniform1f(glGetUniformLocation(p, "u_west"), west.toFloat())
+        glUniform4f(glGetUniformLocation(p, "u_cell"), geo.x0.toFloat(), geo.y0.toFloat(), geo.dx.toFloat(), geo.dy.toFloat())
+        val pr = geo.proj
+        glUniform1i(glGetUniformLocation(p, "u_proj"), if (pr is dev.squall.data.Laea) 1 else 0)
+        if (pr is dev.squall.data.Laea) {
+            glUniform4f(glGetUniformLocation(p, "u_laea"), pr.lon0.toFloat(), pr.sinB1.toFloat(), pr.cosB1.toFloat(), pr.d.toFloat())
+            glUniform2f(glGetUniformLocation(p, "u_laea2"), pr.rq.toFloat(), pr.qp.toFloat())
+        }
         glUniform2i(glGetUniformLocation(p, "u_size"), f.nBins, f.nRadials)
         glUniform1f(glGetUniformLocation(p, "u_opacity"), opacity)
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g.data)
@@ -895,16 +905,30 @@ void main(){ v_rel=a_pos; vec2 p=rot((a_pos+u_originRel)*u_scale); gl_Position=v
 precision highp float; precision highp int;
 precision highp usampler2D; precision mediump sampler2D;
 in vec2 v_rel;
-uniform vec2 u_origin; uniform vec4 u_geo; uniform ivec2 u_size; uniform float u_opacity;
+uniform vec2 u_origin; uniform float u_west; uniform ivec2 u_size; uniform float u_opacity;
+uniform vec4 u_cell; uniform int u_proj; uniform vec4 u_laea; uniform vec2 u_laea2;
 uniform usampler2D u_data; uniform sampler2D u_pal;
 out vec4 o;
 const float PI=3.14159265358979;
+const float E2=0.0066943799901413165; const float E=0.08181919084262149;
+float qa(float p){ float s=sin(p); return (1.0-E2)*(s/(1.0-E2*s*s)-1.0/(2.0*E)*log((1.0-E*s)/(1.0+E*s))); }
 void main(){
-  // World position back to degrees, then to a grid cell (u_geo: west, north, dLon, dLat).
-  float lon=u_geo.x+v_rel.x*360.0;
+  // World position back to degrees, then into the grid's projection, then to a cell
+  // (u_cell: projected centre of the first cell, then cell width and height).
+  float lon=u_west+v_rel.x*360.0;
   float lat=degrees(atan(sinh(PI*(1.0-2.0*(u_origin.y+v_rel.y)))));
-  int col=int(floor((lon-u_geo.x)/u_geo.z));
-  int row=int(floor((u_geo.y-lat)/u_geo.w));
+  vec2 xy=vec2(lon,lat);
+  if(u_proj==1){
+    // Lambert azimuthal equal-area on the ellipsoid (u_laea: lon0, sin b1, cos b1, D; u_laea2: Rq, qp).
+    float l=radians(lon)-u_laea.x;
+    float b=asin(clamp(qa(radians(lat))/u_laea2.y,-1.0,1.0));
+    float k=1.0+u_laea.y*sin(b)+u_laea.z*cos(b)*cos(l);
+    if(k<1e-4) discard;
+    float bb=u_laea2.x*sqrt(2.0/k);
+    xy=vec2(bb*u_laea.w*cos(b)*sin(l), (bb/u_laea.w)*(u_laea.z*sin(b)-u_laea.y*cos(b)*cos(l)));
+  }
+  int col=int(floor((xy.x-u_cell.x)/u_cell.z+0.5));
+  int row=int(floor((u_cell.y-xy.y)/u_cell.w+0.5));
   if(col<0||row<0||col>=u_size.x||row>=u_size.y) discard;
   uint code=texelFetch(u_data, ivec2(col,row), 0).r;
   vec4 c=texelFetch(u_pal, ivec2(int(code),0), 0);

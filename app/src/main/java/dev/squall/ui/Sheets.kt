@@ -66,9 +66,9 @@ fun ProductSheet(vm: AppModel, onDismiss: () -> Unit) {
     LaunchedEffect(vm.site, vm.product) { vm.probeTilts() }
     BaseSheet(onDismiss) {
         SectionTitle("Product")
-        // All US radars merged into one map (NOAA MRMS), reflectivity only.
+        // Every radar of a network merged into one map (NOAA MRMS, EUMETNET OPERA), reflectivity only.
         ProductCard(
-            Products.REF.copy(short = "COMP", name = "Composite · all US radars"), vm.composite,
+            Products.REF.copy(short = "COMP", name = "Composite · all radars"), vm.composite,
             Modifier.fillMaxWidth().padding(bottom = 8.dp),
         ) { vm.showComposite(true) }
         Products.all.chunked(2).forEach { row ->
@@ -84,7 +84,12 @@ fun ProductSheet(vm: AppModel, onDismiss: () -> Unit) {
                 color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
         }
         if (vm.composite) {
-            Text("NOAA's multi-radar mosaic of the US, about 1 km detail, every 2 minutes. Pick a product below or tap a radar on the map for one radar's full detail.",
+            val about = when (vm.compSource?.id) {
+                "opera" -> "EUMETNET OPERA's mosaic of about 150 European radars, 1 km detail, every 5 minutes."
+                null -> "Radars merged into one map, picked by where you look: the US, Alaska, Hawaii, the Caribbean, Guam and Europe."
+                else -> "NOAA's multi-radar mosaic, about 1 km detail or finer, every 2 minutes."
+            }
+            Text("$about Pick a product below or tap a radar on the map for one radar's full detail.",
                 color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
         } else if (vm.product.tilted) {
             SectionTitle("Elevation")

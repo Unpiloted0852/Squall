@@ -316,12 +316,14 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
         val credit = vm.site?.takeIf { it.international }?.let { " · Radar: ${it.network.credit}" } ?: ""
         if (landscape) {
             Column(Modifier.align(Alignment.BottomStart).then(sideInsets).then(panelMod).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                if (!fullscreen) LocalRadarChip(vm, cam) { s -> vm.selectSite(s) }
                 Text("© OpenStreetMap$credit", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.padding(start = 2.dp))
                 BottomPanels()
             }
             if (!fullscreen) Column(Modifier.align(Alignment.BottomEnd).then(sideInsets).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) { MapButtons() }
         } else {
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                if (!fullscreen) LocalRadarChip(vm, cam) { s -> vm.selectSite(s) }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
                     Text("© OpenStreetMap$credit", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.weight(1f).padding(start = 2.dp))
                     if (!fullscreen) MapButtons()
@@ -375,7 +377,7 @@ private fun StatusBar(vm: AppModel, frame: RadarFrame?, onSite: () -> Unit, onPr
         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.clickable(onClick = onSite).padding(end = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (vm.composite) "US" else site?.icao ?: "—", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
+                    Text(if (vm.composite) vm.compSource?.region ?: "COMP" else site?.icao ?: "—", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
                     Icon(Icons.Default.ArrowDropDown, null, tint = TextDim, modifier = Modifier.size(18.dp))
                 }
                 Text(if (vm.composite) "All radars" else site?.label ?: "", color = TextDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 130.dp))
@@ -405,6 +407,37 @@ private fun StatusBar(vm: AppModel, frame: RadarFrame?, onSite: () -> Unit, onPr
             }
         }
         if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Accent, trackColor = Color.Transparent)
+    }
+}
+
+/**
+ * Zoomed in on the composite past its own detail: a small offer to switch to the radar near the
+ * middle of the view. Closing it keeps it away until the view moves to another radar or zooms out.
+ */
+@Composable
+private fun LocalRadarChip(vm: AppModel, cam: dev.squall.map.Cam?, onSwitch: (dev.squall.map.Site) -> Unit) {
+    var dismissed by remember { mutableStateOf<String?>(null) }
+    val s = cam?.let { vm.localRadarFor(it) }
+    LaunchedEffect(s?.icao) { if (s == null) dismissed = null }
+    AnimatedVisibility(s != null && s.icao != dismissed, enter = fadeIn(), exit = fadeOut()) {
+        val site = s ?: return@AnimatedVisibility
+        Box(Modifier.fillMaxWidth().padding(bottom = 6.dp), contentAlignment = Alignment.Center) {
+            Row(
+                Modifier.clip(RoundedCornerShape(16.dp)).background(Panel).border(1.dp, PanelLine, RoundedCornerShape(16.dp))
+                    .clickable { onSwitch(site) }.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Radar, null, tint = Accent, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Finer detail from ", color = TextDim, fontSize = 11.5.sp)
+                Text(site.icao, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                Spacer(Modifier.width(6.dp))
+                Text("Switch", color = Accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Box(Modifier.padding(start = 4.dp).size(22.dp).clip(RoundedCornerShape(11.dp)).clickable { dismissed = site.icao }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Close, "Hide", tint = TextDim, modifier = Modifier.size(13.dp))
+                }
+            }
+        }
     }
 }
 
@@ -492,7 +525,7 @@ private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset,
                     Text(value, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     val beamFt = Earth.beamHeightKm(slant, frame.elevation.toDouble()) * 3280.84 + frame.heightFt
                     val where = "%s %s of %s (%03.0f°)".format(dev.squall.Units.dist(gr), compass(az), vm.site?.icao ?: "", az)
-                    val sub = if (frame.grid != null) "Composite of all US radars" else if (frame.product.tilted) "$where · beam ${dev.squall.Units.height(beamFt)} MSL" else where
+                    val sub = if (frame.grid != null) vm.compSource?.credit ?: "Composite" else if (frame.product.tilted) "$where · beam ${dev.squall.Units.height(beamFt)} MSL" else where
                     Text(sub, color = TextDim, fontSize = 11.5.sp)
                 }
             } else Text("No radar data", color = Color.White, modifier = Modifier.weight(1f))

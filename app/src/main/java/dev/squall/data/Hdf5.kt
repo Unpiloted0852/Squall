@@ -26,6 +26,8 @@ class ArraySource(private val b: ByteArray) : ByteSource {
  */
 class RangeSource(private val http: OkHttpClient, private val url: String, knownSize: Long = -1) : ByteSource {
     private val blocks = HashMap<Long, ByteArray>()
+    /** Large reads (compressed chunks), kept so a second pass over the same chunk is free. */
+    private val big = HashMap<Long, ByteArray>()
     /** The whole file, when the server ignores range requests. */
     @Volatile private var whole: ByteArray? = null
     @Volatile private var total = knownSize
@@ -39,7 +41,10 @@ class RangeSource(private val http: OkHttpClient, private val url: String, known
 
     override fun read(off: Long, len: Int): ByteArray {
         whole?.let { w -> return w.copyOfRange(off.toInt(), minOf(w.size, (off + len).toInt())) }
-        if (len > BLOCK * 2) return fetch(off, len)
+        if (len > BLOCK * 2) {
+            synchronized(big) { big[off] }?.takeIf { it.size >= len }?.let { return if (it.size == len) it else it.copyOf(len) }
+            return fetch(off, len).also { b -> synchronized(big) { big[off] = b } }
+        }
         val out = java.io.ByteArrayOutputStream(len)
         var p = 0
         while (p < len) {
@@ -337,6 +342,41 @@ class Hdf5(private val src: ByteSource) {
     }
 
     fun dataset(path: String): Data {
+        val (dims, t, filters, lay) = header(path)
+        var n = 1L
+        for (d in dims) n *= d
+        val out = ByteArray((n * t.size).toInt())
+        val lv = lay[0].toInt()
+        val sink = { offs: LongArray, cdims: IntArray, data: ByteArray -> place(data, offs, cdims, dims, t.size, out) }
+        if (lv == 3) {
+            when (lay[1].toInt()) {
+                0 -> { val sz = le(lay, 2, 2).toInt(); System.arraycopy(lay, 4, out, 0, minOf(sz, out.size)) }
+                1 -> { val addr = le(lay, 2, so); if (addr != UNDEF && out.isNotEmpty()) System.arraycopy(src.read(addr, out.size), 0, out, 0, out.size) }
+                2 -> {
+                    val nd = lay[2].toInt()
+                    val bt = le(lay, 3, so)
+                    val cdims = IntArray(nd - 1) { le(lay, 3 + so + 4 * it, 4).toInt() }
+                    if (bt != UNDEF) chunks(bt, nd, cdims, dims, t.size, filters, null, sink)
+                }
+                else -> error("layout class ${lay[1]}")
+            }
+        } else {
+            val nd = lay[1].toInt(); val cls = lay[2].toInt()
+            var p = 8
+            val addr = if (cls != 0) le(lay, p, so).also { p += so } else UNDEF
+            val ld = IntArray(nd) { le(lay, p + 4 * it, 4).toInt() }
+            when (cls) {
+                1 -> if (addr != UNDEF) System.arraycopy(src.read(addr, out.size), 0, out, 0, out.size)
+                2 -> chunks(addr, nd, ld, dims, t.size, filters, null, sink)
+                else -> error("layout class $cls")
+            }
+        }
+        return Data(dims, t, out)
+    }
+
+    private data class Header(val dims: LongArray, val type: Datatype, val filters: List<Int>, val layout: ByteArray)
+
+    private fun header(path: String): Header {
         val a = find(path) ?: error("$path not found")
         var dims = longArrayOf()
         var type: Datatype? = null
@@ -348,36 +388,36 @@ class Hdf5(private val src: ByteSource) {
             0x0B -> filters += filterIds(m.data)
             0x08 -> layout = m.data
         }
-        val t = type ?: error("no datatype")
-        val lay = layout ?: error("no layout")
-        var n = 1L
-        for (d in dims) n *= d
-        val out = ByteArray((n * t.size).toInt())
-        val lv = lay[0].toInt()
-        if (lv == 3) {
-            when (lay[1].toInt()) {
-                0 -> { val sz = le(lay, 2, 2).toInt(); System.arraycopy(lay, 4, out, 0, minOf(sz, out.size)) }
-                1 -> { val addr = le(lay, 2, so); if (addr != UNDEF && out.isNotEmpty()) System.arraycopy(src.read(addr, out.size), 0, out, 0, out.size) }
-                2 -> {
-                    val nd = lay[2].toInt()
-                    val bt = le(lay, 3, so)
-                    val cdims = IntArray(nd - 1) { le(lay, 3 + so + 4 * it, 4).toInt() }
-                    if (bt != UNDEF) chunks(bt, nd, cdims, dims, t.size, filters, out)
-                }
-                else -> error("layout class ${lay[1]}")
-            }
+        return Header(dims, type ?: error("no datatype"), filters, layout ?: error("no layout"))
+    }
+
+    /** Shape and element type of a dataset, without reading it. */
+    fun shape(path: String): Pair<LongArray, Datatype> = header(path).let { it.dims to it.type }
+
+    /**
+     * Decodes a chunked 2-D dataset one chunk at a time, so a large grid never has to be held
+     * whole. Only chunks whose box ([row0], [col0], rows, cols) passes [want] are read; each is
+     * handed to [visit] with its offset, its full chunk size and its decoded bytes.
+     */
+    fun eachChunk(
+        path: String,
+        want: (row0: Long, col0: Long, rows: Int, cols: Int) -> Boolean,
+        visit: (row0: Long, col0: Long, cdims: IntArray, bytes: ByteArray) -> Unit,
+    ) {
+        val (dims, t, filters, lay) = header(path)
+        require(dims.size == 2) { "not a 2-D dataset" }
+        val node: Long; val nd: Int; val cdims: IntArray
+        if (lay[0].toInt() == 3) {
+            require(lay[1].toInt() == 2) { "not chunked" }
+            nd = lay[2].toInt(); node = le(lay, 3, so)
+            cdims = IntArray(nd - 1) { le(lay, 3 + so + 4 * it, 4).toInt() }
         } else {
-            val nd = lay[1].toInt(); val cls = lay[2].toInt()
-            var p = 8
-            val addr = if (cls != 0) le(lay, p, so).also { p += so } else UNDEF
-            val ld = IntArray(nd) { le(lay, p + 4 * it, 4).toInt() }
-            when (cls) {
-                1 -> if (addr != UNDEF) System.arraycopy(src.read(addr, out.size), 0, out, 0, out.size)
-                2 -> chunks(addr, nd, ld, dims, t.size, filters, out)
-                else -> error("layout class $cls")
-            }
+            require(lay[2].toInt() == 2) { "not chunked" }
+            nd = lay[1].toInt(); node = le(lay, 8, so)
+            cdims = IntArray(nd) { le(lay, 8 + so + 4 * it, 4).toInt() }
         }
-        return Data(dims, t, out)
+        if (node == UNDEF) return
+        chunks(node, nd, cdims, dims, t.size, filters, { o -> want(o[0], o[1], cdims[0], cdims[1]) }) { o, cd, b -> visit(o[0], o[1], cd, b) }
     }
 
     private fun filterIds(d: ByteArray): List<Int> {
@@ -400,8 +440,11 @@ class Hdf5(private val src: ByteSource) {
         return ids
     }
 
-    /** Walks a version 1 chunk B-tree and copies each (decoded) chunk into [out]. */
-    private fun chunks(node: Long, ndp1: Int, cdims: IntArray, dims: LongArray, es: Int, filters: List<Int>, out: ByteArray) {
+    /** Walks a version 1 chunk B-tree and hands each chunk that passes [want] (decoded) to [sink]. */
+    private fun chunks(
+        node: Long, ndp1: Int, cdims: IntArray, dims: LongArray, es: Int, filters: List<Int>,
+        want: ((LongArray) -> Boolean)?, sink: (LongArray, IntArray, ByteArray) -> Unit,
+    ) {
         val hd = src.read(node, 8 + 2 * so)
         require(String(hd, 0, 4, Charsets.US_ASCII) == "TREE") { "bad chunk B-tree" }
         val level = hd[5].toInt()
@@ -416,7 +459,8 @@ class Hdf5(private val src: ByteSource) {
             val mask = le(body, k + 4, 4).toInt()
             val offs = LongArray(rank) { le(body, k + 8 + 8 * it, 8) }
             val child = le(body, k + keySize, so)
-            if (level > 0) { chunks(child, ndp1, cdims, dims, es, filters, out); continue }
+            if (level > 0) { chunks(child, ndp1, cdims, dims, es, filters, want, sink); continue }
+            if (want != null && !want(offs)) continue
             var data = src.read(child, csz)
             for ((fi, f) in filters.withIndex().reversed()) {
                 if (mask and (1 shl fi) != 0) continue
@@ -427,7 +471,7 @@ class Hdf5(private val src: ByteSource) {
                     else -> error("HDF5 filter $f")
                 }
             }
-            place(data, offs, cdims, dims, es, out)
+            sink(offs, cdims, data)
         }
     }
 

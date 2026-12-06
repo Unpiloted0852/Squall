@@ -43,8 +43,9 @@ class RadarFrame(
     /** Data level of a grid frame at a place, or -1 outside it. */
     fun levelAtLatLon(lat: Double, lon: Double): Int {
         val g = grid ?: return -1
-        val col = Math.floor((lon - g.lon0) / g.dLon + 0.5).toInt()
-        val row = Math.floor((g.lat0 - lat) / g.dLat + 0.5).toInt()
+        val p = g.cell(lat, lon)
+        val col = Math.floor(p[0] + 0.5).toInt()
+        val row = Math.floor(p[1] + 0.5).toInt()
         if (col !in 0 until nBins || row !in 0 until nRadials) return -1
         return data[row * nBins + col].toInt() and 0xFF
     }

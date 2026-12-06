@@ -55,12 +55,15 @@ object Net {
     }
 
     /** Lists keys in a public S3 bucket (ascending), following continuation. */
-    suspend fun s3List(bucket: String, prefix: String, startAfter: String? = null, maxPages: Int = 5, maxKeys: Int? = null): List<String> {
+    suspend fun s3List(
+        bucket: String, prefix: String, startAfter: String? = null, maxPages: Int = 5, maxKeys: Int? = null,
+        base: String = "https://$bucket.s3.amazonaws.com/",
+    ): List<String> {
         val out = ArrayList<String>()
         var token: String? = null
         var pages = 0
         do {
-            val q = StringBuilder("https://$bucket.s3.amazonaws.com/?list-type=2&prefix=").append(enc(prefix))
+            val q = StringBuilder(base).append("?list-type=2&prefix=").append(enc(prefix))
             if (maxKeys != null) q.append("&max-keys=").append(maxKeys)
             if (token != null) q.append("&continuation-token=").append(enc(token))
             else if (startAfter != null) q.append("&start-after=").append(enc(startAfter))
