@@ -35,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -160,6 +161,11 @@ class WidgetConfigActivity : ComponentActivity() {
         var results by remember { mutableStateOf<List<Place>>(emptyList()) }
         var searching by remember { mutableStateOf(false) }
         var failed by remember { mutableStateOf(false) }
+        // While typing a place, only the search box and its results show, so the keyboard can't hide them.
+        var searchMode by remember { mutableStateOf(false) }
+        val focus = androidx.compose.ui.platform.LocalFocusManager.current
+        fun endSearch() { searchMode = false; query = ""; focus.clearFocus() }
+        androidx.activity.compose.BackHandler(enabled = searchMode) { endSearch() }
         LaunchedEffect(query) {
             val q = query.trim()
             if (q.length < 2) { results = emptyList(); failed = false; return@LaunchedEffect }
@@ -172,6 +178,7 @@ class WidgetConfigActivity : ComponentActivity() {
             Modifier.fillMaxSize().background(Color(0xFF0B0F14)).safeDrawingPadding().padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (!searchMode) {
             Text("Radar widget", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
             Text("Shows the nearest radar around a place, with warnings, watches and storm tracks, and the most pressing hazard there.", color = TextDim, fontSize = 13.sp)
             Spacer(Modifier.height(4.dp))
@@ -195,6 +202,7 @@ class WidgetConfigActivity : ComponentActivity() {
                 Spacer(Modifier.height(4.dp))
                 Text("Where", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
+            }
             if (explainBackground) {
                 Card(
                     "Allow location all the time",
@@ -211,6 +219,7 @@ class WidgetConfigActivity : ComponentActivity() {
                 return@Column
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!searchMode) {
                 Card("Where you are", "Follows your location. Needs location access set to \"Allow all the time\".", here) { here = true; picked = null; note = null }
                 val p = picked
                 val centre = mapCentre?.let { (la, lo) -> Picked(la, lo, "Map centre", "The middle of Squall's map now") }
@@ -225,12 +234,17 @@ class WidgetConfigActivity : ComponentActivity() {
                 }
                 note?.let { Text(it, color = Color(0xFFFFB4A8), fontSize = 13.sp) }
                 Spacer(Modifier.height(2.dp))
+                }
                 Text("Or find a place", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(
                     value = query, onValueChange = { query = it }, singleLine = true,
                     placeholder = { Text("Town or city") },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { focus.clearFocus() }),
+                    trailingIcon = if (searchMode) ({
+                        Text("Cancel", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable { endSearch() }.padding(horizontal = 12.dp, vertical = 8.dp))
+                    }) else null,
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) searchMode = true },
                 )
                 when {
                     failed -> Text("Couldn't search. Check the connection.", color = TextDim, fontSize = 13.sp)
@@ -241,14 +255,14 @@ class WidgetConfigActivity : ComponentActivity() {
                     items(results) { r ->
                         Card(r.name, r.detail, false) {
                             here = false; picked = Picked(r.lat, r.lon, r.name, r.detail)
-                            query = ""
+                            endSearch()
                         }
                     }
                 }
                 Text("Place search by Open-Meteo (GeoNames)", color = TextDim.copy(alpha = 0.6f), fontSize = 11.sp)
             }
             val ready = here || picked != null
-            androidx.compose.material3.Button(
+            if (!searchMode) androidx.compose.material3.Button(
                 onClick = { save() }, enabled = ready,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(12.dp),

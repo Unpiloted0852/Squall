@@ -37,7 +37,8 @@
             android:name=".widget.WidgetConfigActivity"
             android:exported="true"
             android:label="Radar widget"
-            android:theme="@style/Theme.Squall">
+            android:theme="@style/Theme.Squall"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
             </intent-filter>

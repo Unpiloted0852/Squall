@@ -1,0 +1,1 @@
+- Widget setup: while you type a place, the search box and its suggestions stay above the keyboard
