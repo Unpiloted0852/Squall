@@ -1,5 +1,20 @@
 package dev.squall.ui
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,15 +58,45 @@ private val SheetBg = Color(0xFF10151C)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BaseSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun BaseSheet(
+    onDismiss: () -> Unit, scrim: Color = Color(0x66000000), onHeight: ((Int) -> Unit)? = null,
+    /** In landscape: show as a panel of this width down the left side instead of a bottom sheet. */
+    side: androidx.compose.ui.unit.Dp? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (side != null) { SidePanel(side, onDismiss, content); return }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = SheetBg,
         contentColor = Color.White,
-        scrimColor = Color(0x66000000),
+        scrimColor = scrim,
     ) {
-        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), content = content)
+        Column(Modifier.onSizeChanged { onHeight?.invoke(it.height) }.padding(horizontal = 16.dp).padding(bottom = 24.dp), content = content)
+    }
+}
+
+/**
+ * A panel over the left-hand controls in landscape. The rest of the map stays visible and usable,
+ * so the outlined area can be framed beside it.
+ */
+@Composable
+private fun SidePanel(width: androidx.compose.ui.unit.Dp, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    androidx.activity.compose.BackHandler(onBack = onDismiss)
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxHeight().width(width)
+                .pointerInput(Unit) { detectTapGestures { } }
+                .clip(RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp)).background(SheetBg)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
+                .statusBarsPadding().navigationBarsPadding()
+        ) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close", tint = TextDim) }
+            }
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp), content = content)
+        }
     }
 }
 
@@ -224,6 +269,11 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
             Toggle("Warnings", "Tornado, severe thunderstorm, flash flood and marine warnings from the NWS", l.warnings) { vm.updateLayers(l.copy(warnings = it)) }
             Toggle("Alert me for warnings here", "Sounds the emergency tone when a warning is issued for your current location. Not a replacement for official alerts", vm.alertWatch) { vm.onAlertWatch?.invoke(it) }
             if (vm.alertWatch) Toggle("Ring even on silent", "Plays the alert at alarm volume when your ringer is silenced or on vibrate", vm.alertLoud) { vm.updateAlertLoud(it) }
+            Toggle("Watches", "Tornado and severe thunderstorm watches, shaded by county", l.watches) { vm.updateLayers(l.copy(watches = it)) }
+            Toggle("SPC outlook", "Today's categorical severe thunderstorm risk from the Storm Prediction Center", l.outlook) { vm.updateLayers(l.copy(outlook = it)) }
+            Toggle("Storm reports", "Today's preliminary tornado, wind and hail reports", l.reports) { vm.updateLayers(l.copy(reports = it)) }
+            Toggle("Storm tracks", "Past and forecast positions of each storm cell, every 15 minutes. NEXRAD radars only", l.stormTracks) { vm.updateLayers(l.copy(stormTracks = it)) }
+            Toggle("Storm markers", "Hail, mesocyclone and tornado vortex signature detections from the selected radar", l.stormMarkers) { vm.updateLayers(l.copy(stormMarkers = it)) }
             Text("Radar sites", color = Color.White, fontSize = 15.sp)
             Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(2 to "All", 1 to "Selected only", 0 to "Hidden").forEach { (m, n) -> Chip(n, l.siteMode == m) { vm.updateLayers(l.copy(siteMode = m)) } }
@@ -331,6 +381,9 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                     "Lightning: NOAA GOES-19/GOES-18 Geostationary Lightning Mapper, polled every 10 s. GLM sees in-cloud and " +
                     "cloud-to-ground flashes from orbit; positions are good to a few km.\n" +
                     "Warnings: National Weather Service (api.weather.gov), checked every 15 s.\n" +
+                    "Watches: NOAA/NWS watch, warning and advisory map service, every 2 minutes.\n" +
+                    "Storm tracks, hail, mesocyclone and TVS: NEXRAD Level 3 storm products from the NWS (tgftp.nws.noaa.gov), every minute.\n" +
+                    "Outlook and storm reports: NOAA Storm Prediction Center.\n" +
                     "Map: OpenFreeMap © OpenMapTiles, data © OpenStreetMap contributors. Natural Earth and US Census boundaries.\n\n" +
                     "Not for navigation or life-safety decisions. Follow official NWS warnings.",
                 color = TextDim, fontSize = 11.5.sp, lineHeight = 16.sp,
@@ -370,8 +423,9 @@ fun shortDuration(ms: Long): String {
 }
 
 @Composable
-fun AlertSheet(a: Alert, onDismiss: () -> Unit) {
-    BaseSheet(onDismiss) {
+fun AlertSheet(a: Alert, onHeight: ((Int) -> Unit)? = null, side: androidx.compose.ui.unit.Dp? = null, onDismiss: () -> Unit) {
+    // A light scrim keeps the outlined warning visible above the sheet.
+    BaseSheet(onDismiss, scrim = Color(0x1A000000), onHeight = onHeight, side = side) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(Color(a.argb)))
             Spacer(Modifier.width(8.dp))
@@ -522,4 +576,112 @@ private tailrec fun android.content.Context.findActivity(): android.app.Activity
     is android.app.Activity -> this
     is android.content.ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+/** A watch or a convective outlook area: its name, valid time and, for a watch, the NWS text. */
+@Composable
+fun AreaSheet(a: dev.squall.data.MapArea, onHeight: ((Int) -> Unit)? = null, side: androidx.compose.ui.unit.Dp? = null, onDismiss: () -> Unit) {
+    val text by produceState<String?>(null, a.alertUrl) {
+        val url = a.alertUrl ?: return@produceState
+        value = runCatching {
+            val p = org.json.JSONObject(dev.squall.data.Net.text(url, mapOf("User-Agent" to dev.squall.data.AlertFeed.USER_AGENT, "Accept" to "application/geo+json")))
+                .getJSONObject("properties")
+            // The headline only: the description lists just the counties of the office that issued this segment.
+            p.optString("headline").takeIf { it.isNotBlank() && it != "null" }
+        }.getOrNull()
+    }
+    BaseSheet(onDismiss, scrim = Color(0x1A000000), onHeight = onHeight, side = side) {
+        val watch = a.alertUrl != null || a.name.contains("Watch")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(Color(a.fill or 0xFF000000.toInt())))
+            Spacer(Modifier.width(8.dp))
+            Text(if (watch) a.name else "SPC Day 1 Outlook", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
+        if (!watch) {
+            val level = when (a.rank) { 3 -> "1 of 5"; 4 -> "2 of 5"; 5 -> "3 of 5"; 6 -> "4 of 5"; 8 -> "5 of 5"; else -> null }
+            Text(a.name + (level?.let { " · level $it" } ?: ""), color = Color(a.fill or 0xFF000000.toInt()), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+        }
+        if (a.endsMs > 0) Text("Until ${dev.squall.Clock.dayTime(a.endsMs)}", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+        val t = text
+        if (t != null) {
+            Column(Modifier.padding(top = 10.dp).heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                Text(t.replace(Regex("(?<!\n)\n(?!\n)"), " "), color = Color(0xFFD0D6DE), fontSize = 13.sp, lineHeight = 18.sp)
+            }
+        } else if (!watch) {
+            Text(
+                "Categorical risk of severe thunderstorms from the Storm Prediction Center: thunderstorms, marginal, slight, enhanced, moderate and high.",
+                color = TextDim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 10.dp),
+            )
+        }
+    }
+}
+
+private val COMPASS = listOf("N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW")
+
+/** A storm cell, mesocyclone or TVS from the radar's storm products, or a storm report. */
+@Composable
+fun StormSheet(vm: AppModel, item: Any, onDismiss: () -> Unit) {
+    BaseSheet(onDismiss) {
+        if (item is dev.squall.data.StormReport) { ReportBody(item); return@BaseSheet }
+        val set = vm.storms
+        val cell = when (item) {
+            is dev.squall.data.StormCell -> item
+            is dev.squall.data.Meso -> set?.cells?.firstOrNull { it.id == item.stormId }
+            is dev.squall.data.Tvs -> set?.cells?.firstOrNull { it.id == item.stormId }
+            else -> null
+        }
+        val title = when (item) {
+            is dev.squall.data.Meso -> "Mesocyclone ${item.id}"
+            is dev.squall.data.Tvs -> if (item.elevated) "Elevated TVS" else "Tornado vortex signature"
+            else -> "Storm cell ${cell?.id ?: ""}"
+        }
+        Text(title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        if (set != null) Text("${set.site} · scan ${dev.squall.Clock.time(set.timeMs)}", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
+        if (item !is dev.squall.data.StormCell && cell != null) InfoRow("Storm cell", cell.id)
+        if (cell != null) {
+            val dir = cell.motionFromDeg; val kt = cell.motionKt
+            InfoRow("Movement", if (dir == null || kt == null) "New cell, not yet tracked" else {
+                val to = (dir + 180) % 360
+                val sp = dev.squall.Units.speed
+                "Toward ${COMPASS[((to + 11.25) / 22.5).toInt() % 16]} (%03d°) at %d %s".format(to, Math.round(kt * sp.perKt), sp.label)
+            })
+            cell.maxDbz?.let { z ->
+                val h = cell.maxDbzHeightKft?.let { k ->
+                    val u = dev.squall.Units.height
+                    val v = k * 1000 * u.perFt
+                    " at " + "%,d %s".format(Math.round(v / 100.0) * 100, u.label)
+                } ?: ""
+                InfoRow("Max reflectivity", "$z dBZ$h")
+            }
+            cell.poh?.let { InfoRow("Probability of hail", "$it%") }
+            cell.posh?.let { InfoRow("Probability of severe hail", "$it%") }
+            cell.hailSizeIn?.takeIf { it > 0 }?.let { InfoRow("Max expected hail size", "%.2f in".format(it)) }
+        }
+        val mesos = set?.mesos.orEmpty().filter { m -> if (item is dev.squall.data.Meso) m === item else cell != null && m.stormId == cell.id }
+        mesos.forEach { InfoRow("Mesocyclone ${it.id}", "Strength rank ${it.strengthRank}") }
+        val tvs = set?.tvs.orEmpty().filter { t -> if (item is dev.squall.data.Tvs) t === item else cell != null && t.stormId == cell.id }
+        tvs.forEach { InfoRow(if (it.elevated) "Elevated TVS" else "TVS", "Detected") }
+        Text(
+            "Automated estimates from the radar's storm algorithms (NWS). Forecast positions are every 15 minutes and assume the cell keeps its current motion.",
+            color = TextDim, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp),
+        )
+    }
+}
+
+@Composable
+private fun ReportBody(r: dev.squall.data.StormReport) {
+    val (name, color) = when (r.type) { 'T' -> "Tornado report" to Color(0xFFE5312B); 'W' -> "Wind report" to Color(0xFF3E7BFA); else -> "Hail report" to Color(0xFF2FAE4E) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(12.dp).clip(RoundedCornerShape(6.dp)).background(color))
+        Spacer(Modifier.width(8.dp))
+        Text(name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+    }
+    Text("${dev.squall.Clock.dayTime(r.timeMs)} · ${r.location}, ${r.county} County, ${r.state}", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
+    if (r.magnitude != "UNK" && r.magnitude.isNotBlank()) when (r.type) {
+        'H' -> InfoRow("Hail size", "${r.magnitude} in")
+        'W' -> InfoRow("Wind speed", "${r.magnitude} mph")
+        else -> InfoRow("Rating", r.magnitude)
+    }
+    if (r.comments.isNotBlank()) Text(r.comments, color = Color(0xFFD0D6DE), fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 6.dp))
+    Text("Preliminary report from the Storm Prediction Center; not yet verified.", color = TextDim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 10.dp))
 }

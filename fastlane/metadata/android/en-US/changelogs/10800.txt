@@ -1,0 +1,5 @@
+- Storm tracks: past and 15-minute forecast positions for each tracked storm cell. Tap a track to see its forecast times
+- Hail, mesocyclone and tornado vortex signature markers from the radar's storm algorithms
+- Tornado and severe thunderstorm watches, the SPC day 1 outlook and today's storm reports
+- The inspector lists the warnings, watches and outlook at the crosshair. Tap one to open it with its area outlined on the map
+- "Clear air mode" shows next to the tilt when the radar is running a clear-air scan

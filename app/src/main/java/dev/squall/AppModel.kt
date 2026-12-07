@@ -26,6 +26,13 @@ import dev.squall.data.OdimFeed
 import dev.squall.data.international
 import dev.squall.data.RadarFrame
 import dev.squall.gl.AlertShape
+import dev.squall.gl.AreaShape
+import dev.squall.gl.Highlight
+import dev.squall.data.MapArea
+import dev.squall.data.SpcFeed
+import dev.squall.data.StormProducts
+import dev.squall.data.StormReport
+import dev.squall.data.StormSet
 import dev.squall.gl.FlashBuf
 import dev.squall.gl.Layers
 import dev.squall.map.BaseMap
@@ -111,6 +118,116 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var alerts by mutableStateOf<List<Alert>>(emptyList()); private set
 
     var alertShapes by mutableStateOf<List<AlertShape>>(emptyList()); private set
+
+    // ---- Storm products, watches, outlook, reports ----
+
+    /** Storm cells, mesocyclones and TVSs from the selected radar's latest scan. */
+    var storms by mutableStateOf<StormSet?>(null); private set
+    var stormLines by mutableStateOf<List<AlertShape>>(emptyList()); private set
+    var watches by mutableStateOf<List<MapArea>>(emptyList()); private set
+    var outlook by mutableStateOf<List<MapArea>>(emptyList()); private set
+    var reports by mutableStateOf<List<StormReport>>(emptyList()); private set
+    /** Watches and outlook as filled shapes for the map, outlook first. */
+    var areaShapes by mutableStateOf<List<AreaShape>>(emptyList()); private set
+
+    fun watchAt(lat: Double, lon: Double): MapArea? = System.currentTimeMillis().let { now ->
+        watches.lastOrNull { a -> (a.endsMs == 0L || a.endsMs > now) && evenOdd(a.rings, lat, lon) }
+    }
+    fun watchesAt(lat: Double, lon: Double): List<MapArea> = System.currentTimeMillis().let { now ->
+        watches.filter { a -> (a.endsMs == 0L || a.endsMs > now) && evenOdd(a.rings, lat, lon) }
+    }
+    fun outlookAt(lat: Double, lon: Double): MapArea? = outlook.lastOrNull { a -> evenOdd(a.rings, lat, lon) }
+    private fun evenOdd(rings: List<List<Pair<Double, Double>>>, lat: Double, lon: Double) = rings.count { inside(it, lat, lon) } % 2 == 1
+
+    private suspend fun setStorms(set: StormSet?) {
+        storms = set
+        stormLines = withContext(Dispatchers.Default) {
+            val past = ArrayList<Float>(); val fcst = ArrayList<Float>()
+            fun seg(out: ArrayList<Float>, a: Pair<Double, Double>, b: Pair<Double, Double>) {
+                out += Merc.x(a.second).toFloat(); out += Merc.y(a.first).toFloat(); out += Merc.x(b.second).toFloat(); out += Merc.y(b.first).toFloat()
+            }
+            for (c in set?.cells.orEmpty()) {
+                if (c.forecast.isEmpty()) continue
+                var prev = c.pos
+                for (p in c.past) { seg(past, prev, p); prev = p }
+                prev = c.pos
+                for (p in c.forecast) { seg(fcst, prev, p); prev = p }
+            }
+            listOf(AlertShape(past.toFloatArray(), 0xFF8A949F.toInt()), AlertShape(fcst.toFloatArray(), 0xFFFFFFFF.toInt()))
+        }
+    }
+
+    private suspend fun rebuildAreas() {
+        val o = if (layers.outlook) outlook else emptyList()
+        val now = System.currentTimeMillis()
+        val w = if (layers.watches) watches.filter { it.endsMs == 0L || it.endsMs > now } else emptyList()
+        areaShapes = withContext(Dispatchers.Default) {
+            o.map { areaShape(it, 0x2E, true) } + w.map { areaShape(it, 0x40, false) }
+        }
+    }
+
+    /** The outline to pick out [rings] on the map while its sheet is open. */
+    suspend fun highlightOf(rings: List<List<Pair<Double, Double>>>, argb: Int): Highlight = withContext(Dispatchers.Default) {
+        val fans = ArrayList<Float>(); val lines = ArrayList<Float>()
+        for (r in rings) {
+            val xs = FloatArray(r.size) { Merc.x(r[it].second).toFloat() }; val ys = FloatArray(r.size) { Merc.y(r[it].first).toFloat() }
+            for (i in 1 until r.size - 1) { fans += xs[0]; fans += ys[0]; fans += xs[i]; fans += ys[i]; fans += xs[i + 1]; fans += ys[i + 1] }
+            for (i in r.indices) { val j = (i + 1) % r.size; lines += xs[i]; lines += ys[i]; lines += xs[j]; lines += ys[j] }
+        }
+        Highlight(fans.toFloatArray(), lines.toFloatArray(), argb)
+    }
+
+    private fun areaShape(a: MapArea, alpha: Int, outline: Boolean): AreaShape {
+        val fans = ArrayList<Float>(); val lines = ArrayList<Float>()
+        var x0 = Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
+        for (r in a.rings) {
+            val xs = FloatArray(r.size) { Merc.x(r[it].second).toFloat() }; val ys = FloatArray(r.size) { Merc.y(r[it].first).toFloat() }
+            for (i in 1 until r.size - 1) { fans += xs[0]; fans += ys[0]; fans += xs[i]; fans += ys[i]; fans += xs[i + 1]; fans += ys[i + 1] }
+            if (outline) for (i in 1 until r.size) { lines += xs[i - 1]; lines += ys[i - 1]; lines += xs[i]; lines += ys[i] }
+            for (i in xs.indices) { x0 = minOf(x0, xs[i]); x1 = maxOf(x1, xs[i]); y0 = minOf(y0, ys[i]); y1 = maxOf(y1, ys[i]) }
+        }
+        val quad = floatArrayOf(x0, y0, x1, y0, x0, y1, x1, y0, x1, y1, x0, y1)
+        val fill = (alpha shl 24) or (a.fill and 0xFFFFFF)
+        return AreaShape(fans.toFloatArray(), quad, fill, lines.toFloatArray(), (0xD0 shl 24) or (a.stroke and 0xFFFFFF))
+    }
+
+    private var stormSite: String? = null
+    private var stormAt = 0L
+    private var watchesAt = 0L; private var outlookAt = 0L; private var reportsAt = 0L
+
+    /**
+     * Storm products every 15 s for the selected NEXRAD, watches every 30 s, reports every minute and
+     * the outlook every 2 minutes. Each check only downloads when the file has changed.
+     */
+    private suspend fun pollSevere() {
+        val nowMs = System.currentTimeMillis()
+        val s = site
+        val wantStorms = (layers.stormTracks || layers.stormMarkers) && !composite && s != null && !s.tdwr && !s.international
+        if (!wantStorms) { if (storms != null) setStorms(null); stormSite = null }
+        else if (s!!.icao != stormSite || nowMs - stormAt > 15_000) {
+            if (s.icao != stormSite) setStorms(null)
+            stormSite = s.icao; stormAt = nowMs
+            runCatching { StormProducts.fetch(s.icao) }.getOrNull()?.let { (set, changed) ->
+                val old = storms
+                // Also redo it when the products go stale (the decoder then drops the cells).
+                if (site?.icao == set.site && (changed || old == null || old.site != set.site || old.cells.size != set.cells.size)) setStorms(set)
+            }
+        }
+        var areasChanged = false
+        if (layers.watches && nowMs - watchesAt > 30_000) {
+            watchesAt = nowMs
+            runCatching { SpcFeed.watches() }.onSuccess { if (it != null) { watches = it; areasChanged = true } }.onFailure { watchesAt = nowMs - 20_000 }
+        }
+        if (layers.outlook && nowMs - outlookAt > 120_000) {
+            outlookAt = nowMs
+            runCatching { SpcFeed.outlook() }.onSuccess { if (it != null) { outlook = it; areasChanged = true } }.onFailure { outlookAt = nowMs - 100_000 }
+        }
+        if (layers.reports && nowMs - reportsAt > 60_000) {
+            reportsAt = nowMs
+            runCatching { SpcFeed.reports() }.onSuccess { if (it != null) reports = it }.onFailure { reportsAt = nowMs - 40_000 }
+        }
+        if (areasChanged) rebuildAreas()
+    }
     var tiltInfo by mutableStateOf<Map<String, Float?>>(emptyMap()); private set
     var now by mutableStateOf(System.currentTimeMillis()); private set
 
@@ -227,12 +344,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         b("buildings", old.buildings, l.buildings); b("oled", old.oled, l.oled); b("tdwr", old.tdwr, l.tdwr)
         if (old.siteMode != l.siteMode) e.putInt("siteMode", l.siteMode); b("lightning", old.lightning, l.lightning); b("warnings", old.warnings, l.warnings)
         b("rings", old.rings, l.rings); b("counties", old.counties, l.counties)
+        b("stormTracks", old.stormTracks, l.stormTracks); b("stormMarkers", old.stormMarkers, l.stormMarkers)
+        b("watches", old.watches, l.watches); b("outlook", old.outlook, l.outlook); b("reports", old.reports, l.reports)
         if (old.roadLevel != l.roadLevel) e.putInt("roadLevel", l.roadLevel)
         if (old.roadOpacity != l.roadOpacity) e.putFloat("roadOpacity", l.roadOpacity)
         if (old.radarOpacity != l.radarOpacity) e.putFloat("opacity", l.radarOpacity)
         if (old.lightningMinutes != l.lightningMinutes) e.putInt("lwin", l.lightningMinutes)
         e.putInt("loopSpeed", loopSpeed).apply()
         if (old.lightningMinutes != l.lightningMinutes) { lightning.reset(); lightningAt = 0L; restartPolling() }
+        if (old.watches != l.watches || old.outlook != l.outlook) viewModelScope.launch { rebuildAreas() }
     }
 
     private fun loadLayers(): Layers {
@@ -254,6 +374,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             lightning = prefs.getBoolean("lightning", d.lightning), warnings = prefs.getBoolean("warnings", d.warnings),
             rings = prefs.getBoolean("rings", d.rings), radarOpacity = prefs.getFloat("opacity", d.radarOpacity),
             lightningMinutes = prefs.getInt("lwin", d.lightningMinutes),
+            stormTracks = prefs.getBoolean("stormTracks", d.stormTracks), stormMarkers = prefs.getBoolean("stormMarkers", d.stormMarkers),
+            watches = prefs.getBoolean("watches", d.watches), outlook = prefs.getBoolean("outlook", d.outlook),
+            reports = prefs.getBoolean("reports", d.reports),
         )
     }
 
@@ -608,6 +731,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             },
             viewModelScope.launch {
                 while (isActive) {
+                    pollSevere()
+                    delay(5_000)
+                }
+            },
+            viewModelScope.launch {
+                while (isActive) {
                     if (layers.warnings) runCatching { AlertFeed.fetch() }.onSuccess { if (it != null) setAlerts(it) }
                     delay(15_000)
                 }
@@ -722,6 +851,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun alertAt(lat: Double, lon: Double): Alert? = alerts.lastOrNull { a -> a.rings.any { inside(it, lat, lon) } }
+    fun alertsAt(lat: Double, lon: Double): List<Alert> = alerts.filter { a -> a.rings.any { inside(it, lat, lon) } }
 
     private fun inside(r: List<Pair<Double, Double>>, lat: Double, lon: Double): Boolean {
         var c = false

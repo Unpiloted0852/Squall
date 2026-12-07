@@ -7,6 +7,8 @@
 <li>Composite of all radars in one map, picked by where you look: the US, Alaska, Hawaii, the Caribbean, Guam and Europe</li>
 <li>Live lightning from the GOES Geostationary Lightning Mapper, with real-time thunder fronts</li>
 <li>NWS warning polygons, with optional alerts for warnings at your location</li>
+<li>Tornado and severe thunderstorm watches, the SPC day 1 outlook and today's storm reports</li>
+<li>Storm tracks with 15-minute forecast positions, plus hail, mesocyclone and TVS markers from the radar's storm algorithms</li>
 <li>Loops, a point inspector and a distance tool</li>
 <li>Follow-me mode, north up or track up, and full screen</li>
 <li>Android Auto: the radar map on your car's screen, with follow-me, a radar picker and a panel that folds away</li>

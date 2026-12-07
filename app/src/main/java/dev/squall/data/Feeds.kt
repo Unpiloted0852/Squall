@@ -36,6 +36,31 @@ object Net {
 
     suspend fun text(url: String, headers: Map<String, String> = emptyMap()) = String(bytes(url, headers))
 
+    private class Held(val bytes: ByteArray, val etag: String?, val lastMod: String?)
+    private val held = object : LinkedHashMap<String, Held>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Held>) = size > 32
+    }
+
+    /**
+     * GET that asks the server whether [url] changed since the last call (ETag or Last-Modified),
+     * so it can be polled often. Returns the body and whether it is new.
+     */
+    suspend fun revalidate(url: String, headers: Map<String, String> = emptyMap()): Pair<ByteArray, Boolean> = withContext(Dispatchers.IO) {
+        val old = synchronized(held) { held[url] }
+        val rb = Request.Builder().url(url).header("Cache-Control", "no-cache")
+        headers.forEach { (k, v) -> rb.header(k, v) }
+        old?.etag?.let { rb.header("If-None-Match", it) }
+        old?.lastMod?.let { rb.header("If-Modified-Since", it) }
+        http.newCall(rb.build()).execute().use { r ->
+            if (r.code == 304 && old != null) return@withContext old.bytes to false
+            if (!r.isSuccessful) throw IOException("HTTP ${r.code} for $url")
+            val b = r.body!!.bytes()
+            val changed = old == null || !old.bytes.contentEquals(b)
+            synchronized(held) { held[url] = Held(b, r.header("ETag"), r.header("Last-Modified")) }
+            b to changed
+        }
+    }
+
     /** Conditional GET: returns null when the server says nothing changed (304). */
     suspend fun conditional(url: String, etag: String?, headers: Map<String, String>): Pair<String, String?>? = withContext(Dispatchers.IO) {
         val rb = Request.Builder().url(url)

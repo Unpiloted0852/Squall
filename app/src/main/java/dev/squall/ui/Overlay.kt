@@ -28,6 +28,23 @@ import kotlin.math.floor
 /** Screen rectangles of drawn site markers, for tap hit-testing. */
 class SiteHits { val list = ArrayList<Pair<RectF, Site>>() }
 
+/** Screen rectangles of storm cells, storm markers and storm reports, for tap hit-testing. */
+class StormHits { val list = ArrayList<Pair<RectF, Any>>() }
+
+/** What the severe weather layers put on the map. */
+class SevereMarks(
+    val storms: dev.squall.data.StormSet?,
+    val tracks: Boolean,
+    val markers: Boolean,
+    val reports: List<dev.squall.data.StormReport>,
+    /** Show reports up to this time (a past frame), or null for all. */
+    val untilMs: Long?,
+    val nowMs: Long,
+    val hits: StormHits,
+    /** The storm cell whose track shows its forecast times. */
+    val selectedId: String? = null,
+)
+
 private val spriteCache = LruCache<String, Sprite>(800)
 
 /**
@@ -58,12 +75,13 @@ fun MapOverlay(
     radarSpeed: Float? = null,
     /** Opacity for route shields, matching the road layer. */
     roadAlpha: Float = 1f,
+    severe: SevereMarks? = null,
     publish: (MapMarks) -> Unit,
 ) {
     val d = cam.density
     val paints = remember(d) { OverlayPaints(d) }
-    val marks = remember(cam, selected, myLoc, showCities, siteMode, sweep, tileLabels, showTdwr, roadAlpha) {
-        buildMarks(base, cam, paints, hits, selected, myLoc, showCities, siteMode, sweep, tileLabels, showTdwr, roadAlpha)
+    val marks = remember(cam, selected, myLoc, showCities, siteMode, sweep, tileLabels, showTdwr, roadAlpha, severe) {
+        buildMarks(base, cam, paints, hits, selected, myLoc, showCities, siteMode, sweep, tileLabels, showTdwr, roadAlpha, severe = severe)
     }
     SideEffect { publish(marks) }
 
@@ -121,8 +139,14 @@ fun buildMarks(
     tileLabels: List<TileLabel>, showTdwr: Boolean, roadAlpha: Float,
     /** Extra margin, in dp, around each radar marker that still counts as a tap on it (the car's screen). */
     hitPad: Float = 6f,
+    severe: SevereMarks? = null,
 ): MapMarks = Layout(cam, paints, hits, roadAlpha, hitPad).run {
-    build(base, selected, myLoc, showCities, siteMode, tileLabels, showTdwr)
+    build(base, selected, myLoc, showCities, siteMode, tileLabels, showTdwr, severe)
+    // The selected track's times go over everything, place names included.
+    severe?.let { sv ->
+        val st = sv.storms
+        if (sv.tracks && st != null) st.cells.firstOrNull { it.id == sv.selectedId && it.forecast.isNotEmpty() }?.let { trackTimes(it, st.timeMs) }
+    }
     MapMarks(out, sweep?.let { sweepLine(it) })
 }
 
@@ -171,9 +195,137 @@ private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits
         return x >= -m && y >= -m && x <= w + m && y <= h + m
     }
 
+    /** Storm reports, then storm tracks and cells, then hail, mesocyclone and TVS markers on top. */
+    fun drawSevere(sv: SevereMarks) {
+        val hl = sv.hits.list
+        hl.clear()
+        fun hit(wx: Double, wy: Double, r: Float, what: Any) {
+            val x = cam.toScreenX(wx); val y = cam.toScreenY(wy)
+            hl += RectF(x - r * d, y - r * d, x + r * d, y + r * d) to what
+        }
+        for (r in sv.reports) {
+            if (sv.untilMs != null && r.timeMs > sv.untilMs) continue
+            val wx = Merc.x(r.lon); val wy = Merc.y(r.lat)
+            if (!onScreen(wx, wy, 12f)) continue
+            val recent = (sv.untilMs ?: sv.nowMs) - r.timeMs < 3_600_000L
+            val rad = 5.5f * d
+            put("rpt${r.type}", wx, wy, RectF(-rad, -rad, rad, rad), collide = false, alpha = if (recent) 1f else 0.6f) { c ->
+                c.drawCircle(0f, 0f, rad + 1.2f * d, paints.stormHalo)
+                c.drawCircle(0f, 0f, rad, when (r.type) { 'T' -> paints.rptTornado; 'W' -> paints.rptWind; else -> paints.rptHail })
+                c.drawText(r.type.toString(), 0f, 3.2f * d, paints.rptText)
+            }
+            hit(wx, wy, 12f, r)
+        }
+        val st = sv.storms ?: return
+        // Only cells the radar has tracked long enough to forecast; new cells would only add clutter.
+        val tracked = st.cells.filter { it.forecast.isNotEmpty() }
+        if (sv.tracks) for (cell in tracked) {
+            val wx = Merc.x(cell.pos.second); val wy = Merc.y(cell.pos.first)
+            var px = wx; var py = wy
+            for (p in cell.forecast) {
+                val fx = Merc.x(p.second); val fy = Merc.y(p.first)
+                // The whole forecast line is a tap target: its dots and the middle of each leg.
+                hit((px + fx) / 2, (py + fy) / 2, 12f, cell)
+                px = fx; py = fy
+                if (!onScreen(fx, fy, 6f)) continue
+                put("fdot", fx, fy, RectF(-2.4f * d, -2.4f * d, 2.4f * d, 2.4f * d), collide = false) { c ->
+                    c.drawCircle(0f, 0f, 2.4f * d, paints.stormHalo); c.drawCircle(0f, 0f, 1.5f * d, paints.white)
+                }
+                hit(fx, fy, 12f, cell)
+            }
+            if (!onScreen(wx, wy, 30f)) continue
+            put("cell", wx, wy, RectF(-4.5f * d, -4.5f * d, 4.5f * d, 4.5f * d), collide = false) { c ->
+                c.drawCircle(0f, 0f, 4f * d, paints.stormRingHalo); c.drawCircle(0f, 0f, 4f * d, paints.stormRing)
+            }?.let { placed += it }
+            if (cam.zoom >= 7.5) {
+                val tw = paints.stormId.measureText(cell.id)
+                put("cid${cell.id}", wx, wy, RectF(6f * d, -7f * d, 6f * d + tw + 2 * d, 5f * d)) { c ->
+                    c.drawText(cell.id, 7f * d + tw / 2, 2.5f * d, paints.stormIdHalo); c.drawText(cell.id, 7f * d + tw / 2, 2.5f * d, paints.stormId)
+                }?.let { placed += it }
+            }
+            hit(wx, wy, 16f, cell)
+        }
+        if (!sv.markers) return
+        for (cell in st.cells) {
+            val poh = cell.poh ?: 0; val posh = cell.posh ?: 0
+            if (poh < 30 && posh < 10) continue
+            val wx = Merc.x(cell.pos.second); val wy = Merc.y(cell.pos.first)
+            if (!onScreen(wx, wy, 30f)) continue
+            val big = posh >= 50
+            val size = cell.hailSizeIn?.takeIf { it >= 0.5 }?.let { "%.2f\u2033".format(java.util.Locale.US, it) }
+            val ox = -11f * d; val oy = -11f * d
+            put("hail$big$size", wx, wy, RectF(ox - 7f * d, oy - 7f * d, ox + 7f * d + (if (size != null) 34f * d else 0f), oy + 7f * d), collide = false) { c ->
+                val path = tri(ox, oy, 6.5f * d)
+                c.drawPath(path, paints.stormHaloStroke)
+                c.drawPath(path, if (big) paints.hailFill else paints.hailStroke)
+                if (size != null) {
+                    c.drawText(size, ox + 9f * d + paints.hailText.measureText(size) / 2, oy + 3.5f * d, paints.stormIdHalo)
+                    c.drawText(size, ox + 9f * d + paints.hailText.measureText(size) / 2, oy + 3.5f * d, paints.hailText)
+                }
+            }
+            hit(wx + ox / cam.scale, wy + oy / cam.scale, 12f, cell)
+        }
+        for (m in st.mesos) {
+            val wx = Merc.x(m.pos.second); val wy = Merc.y(m.pos.first)
+            if (!onScreen(wx, wy, 20f)) continue
+            val strong = m.strengthRank >= 7
+            put("meso$strong", wx, wy, RectF(-12f * d, -12f * d, 12f * d, 12f * d), collide = false) { c ->
+                c.drawCircle(0f, 0f, 9.5f * d, paints.mesoHalo)
+                c.drawCircle(0f, 0f, 9.5f * d, if (strong) paints.mesoStrong else paints.meso)
+            }
+            hit(wx, wy, 14f, m)
+        }
+        for (t in st.tvs) {
+            val wx = Merc.x(t.pos.second); val wy = Merc.y(t.pos.first)
+            if (!onScreen(wx, wy, 20f)) continue
+            put("tvs${t.elevated}", wx, wy, RectF(-10f * d, -10f * d, 10f * d, 10f * d), collide = false) { c ->
+                val path = tri(0f, 0f, 8.5f * d)
+                c.drawPath(path, paints.stormHaloStroke)
+                c.drawPath(path, if (t.elevated) paints.tvsStroke else paints.tvsFill)
+            }
+            hit(wx, wy, 14f, t)
+        }
+    }
+
+    /**
+     * Times along a selected track: the scan time at the cell and the time of each forecast
+     * position, set off to one side of the line.
+     */
+    fun trackTimes(cell: dev.squall.data.StormCell, scanMs: Long) {
+        val pts = listOf(cell.pos) + cell.forecast
+        val sx = pts.map { cam.toScreenX(Merc.x(it.second)) }; val sy = pts.map { cam.toScreenY(Merc.y(it.first)) }
+        var nx = -(sy.last() - sy[0]); var ny = sx.last() - sx[0]
+        val len = kotlin.math.hypot(nx, ny)
+        if (len < 1f) { nx = 0f; ny = -1f } else { nx /= len; ny /= len }
+        // Prefer the side above the line so the labels read clear of the cell's own echo.
+        if (ny > 0) { nx = -nx; ny = -ny }
+        val gap = 15f * d
+        for ((i, p) in pts.withIndex()) {
+            val wx = Merc.x(p.second); val wy = Merc.y(p.first)
+            if (!onScreen(wx, wy, 40f)) continue
+            val t = dev.squall.Clock.time(scanMs + i * 15 * 60_000L, withZone = false)
+            val tw = paints.trackTime.measureText(t)
+            val cx = nx * gap; val cy = ny * gap
+            val hw = tw / 2 + 4f * d; val hh = 8f * d
+            put("tt$t${i == 0}", wx, wy, RectF(cx - hw, cy - hh, cx + hw, cy + hh), collide = false) { c ->
+                c.drawRoundRect(cx - hw, cy - hh, cx + hw, cy + hh, 4f * d, 4f * d, if (i == 0) paints.trackTimeNowBg else paints.trackTimeBg)
+                c.drawText(t, cx, cy + 3.6f * d, paints.trackTime)
+            }
+        }
+        val wx = Merc.x(cell.pos.second); val wy = Merc.y(cell.pos.first)
+        put("cellSel", wx, wy, RectF(-7f * d, -7f * d, 7f * d, 7f * d), collide = false) { c ->
+            c.drawCircle(0f, 0f, 6f * d, paints.stormRingHalo); c.drawCircle(0f, 0f, 6f * d, paints.stormRingSel)
+        }
+    }
+
+    /** A triangle pointing down, centred on (x, y). */
+    private fun tri(x: Float, y: Float, r: Float) = android.graphics.Path().apply {
+        moveTo(x - r, y - r * 0.6f); lineTo(x + r, y - r * 0.6f); lineTo(x, y + r); close()
+    }
+
     fun build(
         base: BaseMap, selected: Site?, myLoc: Pair<Double, Double>?, showCities: Boolean, siteMode: Int,
-        tileLabels: List<TileLabel>, showTdwr: Boolean,
+        tileLabels: List<TileLabel>, showTdwr: Boolean, severe: SevereMarks? = null,
     ) {
         // My location.
         myLoc?.let { (la, lo) ->
@@ -186,6 +338,8 @@ private class Layout(val cam: Cam, val paints: OverlayPaints, val hits: SiteHits
                 }?.let { placed += it }
             }
         }
+
+        severe?.let { drawSevere(it) }
 
         // Radar sites: selected first so it always gets its label; others give way on overlap.
         hits.list.clear()
@@ -322,6 +476,28 @@ class OverlayPaints(private val d: Float, val siteScale: Float = 1f) {
         }
 
     val white = p(0xFFFFFFFF)
+    val stormHalo = p(0xB0000000)
+    val stormHaloStroke = p(0xB0000000, style = Paint.Style.STROKE, stroke = 3.2f).apply { strokeJoin = Paint.Join.ROUND }
+    val stormRing = p(0xFFFFFFFF, style = Paint.Style.STROKE, stroke = 1.6f)
+    val stormRingHalo = p(0xB0000000, style = Paint.Style.STROKE, stroke = 3.4f)
+    val stormRingSel = p(0xFFFFFFFF, style = Paint.Style.STROKE, stroke = 2.4f)
+    val trackTime = p(0xFFFFFFFF, 10.5f, bold = true)
+    val trackTimeBg = p(0xD9141A22)
+    val trackTimeNowBg = p(0xD92A3442)
+    val stormId = p(0xFFFFFFFF, 10f, bold = true)
+    val stormIdHalo = p(0xD0000000, 10f, bold = true, style = Paint.Style.STROKE, stroke = 2.6f)
+    val hailFill = p(0xFF39D353).apply { strokeJoin = Paint.Join.ROUND }
+    val hailStroke = p(0xFF39D353, style = Paint.Style.STROKE, stroke = 1.8f).apply { strokeJoin = Paint.Join.ROUND }
+    val hailText = p(0xFF9BF0A8, 10f, bold = true)
+    val meso = p(0xFFFFD21F, style = Paint.Style.STROKE, stroke = 2f)
+    val mesoStrong = p(0xFFFFD21F, style = Paint.Style.STROKE, stroke = 3.2f)
+    val mesoHalo = p(0xB0000000, style = Paint.Style.STROKE, stroke = 4.6f)
+    val tvsFill = p(0xFFFF2B2B).apply { strokeJoin = Paint.Join.ROUND }
+    val tvsStroke = p(0xFFFF2B2B, style = Paint.Style.STROKE, stroke = 2f).apply { strokeJoin = Paint.Join.ROUND }
+    val rptTornado = p(0xFFE5312B)
+    val rptWind = p(0xFF3E7BFA)
+    val rptHail = p(0xFF2FAE4E)
+    val rptText = p(0xFFFFFFFF, 8.5f, bold = true)
     val locDot = p(0xFF2E8BFF)
     val locHalo = p(0x552E8BFF)
     val site = p(0xFFD0D6DE, 10.5f * siteScale, bold = true).apply { typeface = Typeface.MONOSPACE; isFakeBoldText = true }

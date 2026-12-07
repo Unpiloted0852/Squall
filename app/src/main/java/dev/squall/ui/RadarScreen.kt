@@ -1,5 +1,8 @@
 package dev.squall.ui
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.text.withStyle
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -81,6 +84,12 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
     var tool by remember { mutableStateOf(Tool.NONE) }
     var measureFrom by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     val hits = remember { SiteHits() }
+    val stormHits = remember { StormHits() }
+    var stormShown by remember { mutableStateOf<Any?>(null) }
+    var trackSel by remember { mutableStateOf<String?>(null) }
+    var areaShown by remember { mutableStateOf<dev.squall.data.MapArea?>(null) }
+    /** Height of the open warning or area sheet's content, in px; 0 when none is open. */
+    var sheetPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current.density
     val frame = vm.current
 
@@ -133,7 +142,19 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                             }
                             if (inspect != null) { inspect = null; return }
                             hits.list.firstOrNull { it.first.contains(x, y) }?.let { vm.selectSite(it.second); return }
-                            if (vm.layers.warnings) vm.alertAt(Merc.lat(c.toWorldY(y)), Merc.lon(c.toWorldX(x)))?.let { alertShown = it }
+                            // Markers drawn last sit on top, so they win the tap.
+                            stormHits.list.lastOrNull { it.first.contains(x, y) }?.let { (_, what) ->
+                                // A track's first tap shows its forecast times; tapping it again opens the details.
+                                if (what is dev.squall.data.StormCell && what.id != trackSel && vm.layers.stormTracks) {
+                                    trackSel = what.id; showHint("Tap again for storm details")
+                                } else stormShown = what
+                                return
+                            }
+                            trackSel = null
+                            val lat = Merc.lat(c.toWorldY(y)); val lon = Merc.lon(c.toWorldX(x))
+                            if (vm.layers.warnings) vm.alertAt(lat, lon)?.let { alertShown = it; return }
+                            if (vm.layers.watches) vm.watchAt(lat, lon)?.let { areaShown = it; return }
+                            if (vm.layers.outlook) vm.outlookAt(lat, lon)?.let { areaShown = it; return }
                         }
                         override fun onInspect(x: Float, y: Float) {
                             // Just above the finger on the screen, whichever way the map is turned.
@@ -160,7 +181,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
 
         // Feed the renderer whenever its inputs change.
         val mv = mapView
-        LaunchedEffect(mv, frame, vm.frames, vm.layers, vm.flashBuf, vm.alertShapes, vm.site, dev.squall.Units.dist) {
+        LaunchedEffect(mv, frame, vm.frames, vm.layers, vm.flashBuf, vm.alertShapes, vm.site, dev.squall.Units.dist, vm.areaShapes, vm.stormLines, vm.viewTimeMs) {
             mv ?: return@LaunchedEffect
             mv.renderer.frame = frame
             mv.renderer.keepKeys = vm.frames.map { it.key }.toSet()
@@ -168,12 +189,64 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             mv.renderer.flashes = vm.flashBuf
             mv.renderer.flashTimeMs = vm.viewTimeMs
             mv.renderer.alerts = vm.alertShapes
+            mv.renderer.areas = vm.areaShapes
+            // Storm tracks belong to the newest scan; a past frame would not line up with them.
+            mv.renderer.stormLines = if (vm.layers.stormTracks && vm.viewTimeMs == null) vm.stormLines else emptyList()
             mv.renderer.ringCenter = vm.site?.takeIf { !vm.composite }?.let { it.lat to it.lon }
             mv.renderer.ringStepKm = 50.0 / dev.squall.Units.dist.perKm
             // The edge of the data actually received for this radar, product and tilt.
             mv.renderer.rangeCircle = frame?.takeIf { vm.layers.siteMode > 0 && it.maxRangeKm > 0 }?.let { Triple(it.lat, it.lon, it.maxRangeKm.toDouble()) }
             mv.requestRender()
             mv.animateIfNeeded()
+        }
+        // The warning, watch or outlook open in a sheet gets a bold outline on the map.
+        // While its sheet is open the area is framed in the map above the sheet; closing the sheet
+        // goes back to the earlier view unless the map was moved in between.
+        var viewBefore by remember { mutableStateOf<Cam?>(null) }
+        var viewFramed by remember { mutableStateOf<Cam?>(null) }
+        val navBottom = WindowInsets.navigationBars.getBottom(LocalDensity.current)
+        LaunchedEffect(mv, alertShown, areaShown) {
+            mv ?: return@LaunchedEffect
+            val a = alertShown; val w = areaShown
+            mv.renderer.highlight = when {
+                a != null -> vm.highlightOf(a.rings, a.argb)
+                w != null -> vm.highlightOf(w.rings, w.fill)
+                else -> null
+            }
+            mv.requestRender()
+            if (a == null && w == null) {
+                sheetPx = 0
+                val c = vm.cam ?: return@LaunchedEffect
+                val before = viewBefore; val framed = viewFramed
+                viewBefore = null; viewFramed = null
+                if (before != null && framed != null && !vm.follow && sameView(c, framed)) {
+                    mv.setCamera(Merc.lat(before.cy), Merc.lon(before.cx), before.zoom, true)
+                }
+            }
+        }
+        // Portrait: framed above the bottom sheet once it has measured itself, and again if its height
+        // changes (text loading in). Landscape: framed in the map beside the side panel.
+        val sideW = sidePanelWidth(rootSize, density)
+        LaunchedEffect(mv, alertShown, areaShown, sheetPx, sideW) {
+            mv ?: return@LaunchedEffect
+            val rings = alertShown?.rings ?: areaShown?.rings ?: return@LaunchedEffect
+            if (vm.follow) return@LaunchedEffect
+            if (sideW == null && sheetPx <= 0) return@LaunchedEffect
+            delay(120)
+            val c = vm.cam ?: return@LaunchedEffect
+            val d = density
+            val target = if (sideW != null) {
+                // Clear of the panel on the left and the map buttons on the right.
+                frameIn(c, rings, d, sideW.value * d + 16 * d, 20 * d, c.width - 78 * d, c.height - 16 * d)
+            } else {
+                // The sheet's drag handle sits above its content, and the sheet clears the navigation bar.
+                val sheetTop = c.height - sheetPx - 48 * d - navBottom
+                frameIn(c, rings, d, 20 * d, 160 * d, c.width - 20 * d, sheetTop - 14 * d)
+            } ?: return@LaunchedEffect
+            if (viewBefore == null) viewBefore = c
+            mv.setCamera(Merc.lat(target.cy), Merc.lon(target.cx), target.zoom, true)
+            delay(500)
+            viewFramed = vm.cam
         }
         // Lightning ages with time even when nothing else changes.
         LaunchedEffect(mv, vm.now) { mv?.requestRender(); mv?.animateIfNeeded() }
@@ -214,6 +287,15 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                     }
                 }
             }
+            val minute = vm.now / 60_000
+            val severe = remember(vm.storms, vm.reports, ly, vm.viewTimeMs, minute, trackSel) {
+                SevereMarks(
+                    storms = vm.storms?.takeIf { vm.viewTimeMs == null },
+                    tracks = ly.stormTracks, markers = ly.stormMarkers,
+                    reports = if (ly.reports) vm.reports else emptyList(),
+                    untilMs = vm.viewTimeMs, nowMs = vm.now, hits = stormHits, selectedId = trackSel,
+                )
+            }
             val centre = Offset(cam.width / 2f, cam.height / 2f)
             // The crosshair is drawn on the screen; the points above are on the (unturned) layout.
             fun onScreen(p: Offset?) = p?.let { o -> mapView?.toScreen(o.x, o.y)?.let { Offset(it.first, it.second) } ?: o }
@@ -224,6 +306,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                     ?.let { onScreen(Offset(cam.toScreenX(it.wx), cam.toScreenY(it.wy))) },
                 radarSpeed = (if (tool != Tool.NONE) centre else inspect)?.let { p -> frame?.let { velocityAt(it, cam, p) } },
                 roadAlpha = ly.roadOpacity,
+                severe = severe,
             ) { m ->
                 mapView?.let { it.renderer.marks = m; it.requestRender() }
             }
@@ -231,8 +314,11 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
 
         @Composable fun ToolCards() {
             val point = if (tool == Tool.INSPECT && cam != null) Offset(cam.width / 2f, cam.height / 2f) else inspect
-            AnimatedVisibility(tool != Tool.MEASURE && point != null && cam != null, enter = fadeIn(), exit = fadeOut()) {
-                if (point != null && cam != null) InspectorCard(vm, frame, cam, point) { inspect = null; tool = Tool.NONE }
+            // Hidden while a warning or area sheet is open, so the framed area above the sheet stays clear.
+            AnimatedVisibility(tool != Tool.MEASURE && point != null && cam != null && alertShown == null && areaShown == null, enter = fadeIn(), exit = fadeOut()) {
+                if (point != null && cam != null) InspectorCard(vm, frame, cam, point, onHazard = { h ->
+                    when (h) { is Alert -> alertShown = h; is dev.squall.data.MapArea -> areaShown = h }
+                }) { inspect = null; tool = Tool.NONE }
             }
             AnimatedVisibility(tool == Tool.MEASURE && cam != null, enter = fadeIn(), exit = fadeOut()) {
                 if (cam != null) MeasureCard(measureFrom, cam, frame, vm.site) { tool = Tool.NONE }
@@ -297,8 +383,10 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
         val landscape = rootSize.width > rootSize.height
         val panelMod = if (landscape) Modifier.widthIn(max = 420.dp) else Modifier.fillMaxWidth()
         val sideInsets = Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+        // In landscape a warning or area opens as a panel over the left-hand controls; they step aside for it.
+        val sideOpen = landscape && (alertShown != null || areaShown != null)
 
-        Column(Modifier.then(sideInsets).then(panelMod).statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
+        if (!sideOpen) Column(Modifier.then(sideInsets).then(panelMod).statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
             if (!fullscreen) {
             StatusBar(vm, frame, onSite = { sheet = Sheet.SITES }, onProduct = { sheet = Sheet.PRODUCTS })
             Spacer(Modifier.height(6.dp))
@@ -317,7 +405,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
 
         val credit = vm.site?.takeIf { it.international }?.let { " · Radar: ${it.network.credit}" } ?: ""
         if (landscape) {
-            Column(Modifier.align(Alignment.BottomStart).then(sideInsets).then(panelMod).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
+            if (!sideOpen) Column(Modifier.align(Alignment.BottomStart).then(sideInsets).then(panelMod).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
                 Text("© OpenStreetMap$credit", color = Color(0x80B0B8C4), fontSize = 9.sp, modifier = Modifier.padding(start = 2.dp))
                 BottomPanels()
             }
@@ -349,14 +437,19 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             Sheet.LAYERS -> LayerSheet(vm) { sheet = Sheet.NONE }
             Sheet.NONE -> {}
         }
-        alertShown?.let { AlertSheet(it) { alertShown = null } }
+        alertShown?.let { AlertSheet(it, onHeight = { h -> sheetPx = h }, side = sideW) { alertShown = null } }
+        areaShown?.let { AreaSheet(it, onHeight = { h -> sheetPx = h }, side = sideW) { areaShown = null } }
+        stormShown?.let { StormSheet(vm, it) { stormShown = null } }
         stationInfo?.let { s -> StationSheet(vm, s, onSelect = { vm.selectSite(s); stationInfo = null }) { stationInfo = null } }
     }
 }
 
 // ---------------------------------------------------------------- status
 
-private val zFmt = SimpleDateFormat("HH:mm'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+/** NEXRAD scan patterns used in clear air (no precipitation). */
+private val CLEAR_AIR_VCPS = setOf(31, 32, 35)
+
+private val zFmt =SimpleDateFormat("HH:mm'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
 
 fun ageText(ms: Long): String {
     val m = ms / 60_000
@@ -385,7 +478,15 @@ private fun StatusBar(vm: AppModel, frame: RadarFrame?, onSite: () -> Unit, onPr
             Box(Modifier.width(1.dp).height(30.dp).background(PanelLine))
             Column(Modifier.weight(1f).clickable(onClick = onProduct).padding(start = 10.dp)) {
                 val tiltTxt = if (vm.product.tilted) frame?.let { " %.1f°".format(it.elevation) } ?: "" else ""
-                Text(if (vm.composite) "Composite reflectivity" else vm.product.name + tiltTxt, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (vm.composite) "Composite reflectivity" else vm.product.name + tiltTxt, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    // Clear-air scans are slow and revisit each tilt only every 7–10 minutes.
+                    if (!vm.composite && frame != null && frame.vcp in CLEAR_AIR_VCPS) {
+                        Spacer(Modifier.width(6.dp))
+                        Text("Clear air mode", color = TextDim, fontSize = 9.5.sp, maxLines = 1, softWrap = false,
+                            modifier = Modifier.clip(RoundedCornerShape(4.dp)).border(1.dp, PanelLine, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp))
+                    }
+                }
                 if (frame != null) {
                     val age = vm.now - frame.timeMs
                     val col = when { age < 6 * 60_000 -> Color(0xFF3DDC84); age < 12 * 60_000 -> Color(0xFFFFC53D); else -> Color(0xFFFF5C5C) }
@@ -500,7 +601,7 @@ private fun ErrorChip(msg: String, onRetry: () -> Unit) {
 // ---------------------------------------------------------------- inspector
 
 @Composable
-private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset, onClose: () -> Unit) {
+private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset, onHazard: (Any) -> Unit, onClose: () -> Unit) {
     val lat = Merc.lat(cam.toWorldY(p.y)); val lon = Merc.lon(cam.toWorldX(p.x))
     Column(
         Modifier.padding(top = 6.dp).fillMaxWidth().blockMap().clip(RoundedCornerShape(14.dp)).background(Panel)
@@ -537,10 +638,85 @@ private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset,
             "%.4f, %.4f%s".format(lat, lon, if (vm.layers.lightning) " · $lf flashes within ${dev.squall.Units.dist(10.0)} (15 min)" else ""),
             color = TextDim, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
         )
-        vm.alertAt(lat, lon)?.let { a ->
-            Spacer(Modifier.height(4.dp))
-            Text(a.event, color = Color(a.argb), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        val hazards = hazardsAt(vm, lat, lon)
+        if (hazards.isNotEmpty()) {
+            Box(Modifier.padding(top = 6.dp, bottom = 3.dp).fillMaxWidth().height(1.dp).background(PanelLine))
+            hazards.forEach { h -> HazardRow(h) { onHazard(h.ref) } }
         }
+    }
+}
+
+/** In landscape, the width of the side panel that shows warnings and areas; null in portrait. */
+private fun sidePanelWidth(root: androidx.compose.ui.unit.IntSize, density: Float): androidx.compose.ui.unit.Dp? {
+    if (root.width <= root.height || density <= 0f) return null
+    return minOf(400f, root.width / density * 0.46f).dp
+}
+
+/**
+ * The view that just fits [rings] in the screen rectangle [l], [t], [r], [b] (px), zooming in or
+ * out as needed.
+ */
+private fun frameIn(c: Cam, rings: List<List<Pair<Double, Double>>>, density: Float, l: Float, t: Float, r: Float, b: Float): Cam? {
+    var x0 = Double.MAX_VALUE; var x1 = -Double.MAX_VALUE; var y0 = Double.MAX_VALUE; var y1 = -Double.MAX_VALUE
+    for (ring in rings) for ((la, lo) in ring) {
+        // The copy of each point nearest the view, so areas near the date line stay together.
+        val x = Merc.x(lo).let { it + kotlin.math.floor(c.cx - it + 0.5) }; val y = Merc.y(la)
+        x0 = minOf(x0, x); x1 = maxOf(x1, x); y0 = minOf(y0, y); y1 = maxOf(y1, y)
+    }
+    if (x0 > x1) return null
+    val w = (r - l).coerceAtLeast(100 * density); val h = (b - t).coerceAtLeast(100 * density)
+    val fit = minOf(w / (x1 - x0).coerceAtLeast(1e-9), h / (y1 - y0).coerceAtLeast(1e-9))
+    // A little room around the area; never past street level for a tiny warning.
+    val z = (kotlin.math.ln(fit / (256.0 * density)) / kotlin.math.ln(2.0) - 0.08).coerceIn(2.0, 10.0)
+    val scale = 256.0 * density * Math.pow(2.0, z)
+    // The area's centre goes to the middle of the rectangle, not of the screen.
+    val cx = (x0 + x1) / 2 + (c.width / 2.0 - (l + r) / 2.0) / scale
+    val cy = (y0 + y1) / 2 + (c.height / 2.0 - (t + b) / 2.0) / scale
+    return c.copy(cx = cx, cy = cy, zoom = z)
+}
+
+/** Whether two views are the same to within a few pixels. */
+private fun sameView(a: Cam, b: Cam): Boolean =
+    kotlin.math.abs(a.zoom - b.zoom) < 0.02 && kotlin.math.abs(a.cx - b.cx) * a.scale < 6 && kotlin.math.abs(a.cy - b.cy) * a.scale < 6
+
+/** One warning, watch or outlook that covers the inspected point. */
+private class Hazard(val name: String, val color: Int, val detail: String?, val untilMs: Long, val rank: Int, val ref: Any)
+
+/** Warnings, then watches, then the outlook category, each most severe first. */
+private fun hazardsAt(vm: AppModel, lat: Double, lon: Double): List<Hazard> {
+    val out = ArrayList<Hazard>()
+    for (a in vm.alertsAt(lat, lon)) {
+        val r = when (a.event) {
+            "Tornado Warning" -> 100; "Extreme Wind Warning" -> 95; "Severe Thunderstorm Warning" -> 90
+            "Snow Squall Warning" -> 85; "Flash Flood Warning" -> 80; else -> 75
+        }
+        // A higher damage threat, or a tornado that has been observed, ranks above the plain warning.
+        val boost = (if (a.tags.any { it.contains("catastrophic") }) 8 else if (a.tags.any { it.contains("considerable") || it.contains("destructive") }) 4 else 0) +
+            (if (a.tags.any { it == "Tornado: observed" }) 2 else 0)
+        out += Hazard(a.event, a.argb, a.tags.take(2).joinToString(" · ").ifBlank { null }, a.expiresMs, r + boost, a)
+    }
+    if (vm.layers.watches) for (w in vm.watchesAt(lat, lon)) out += Hazard(w.name, w.fill, null, w.endsMs, 60 + w.rank, w)
+    if (vm.layers.outlook) vm.outlookAt(lat, lon)?.let { o ->
+        val level = when (o.rank) { 3 -> 1; 4 -> 2; 5 -> 3; 6 -> 4; 8 -> 5; else -> 0 }
+        out += Hazard(o.name, o.fill, if (level > 0) "$level/5" else null, o.endsMs, 10 + o.rank, o)
+    }
+    return out.sortedWith(compareByDescending<Hazard> { it.rank }.thenBy { it.untilMs })
+}
+
+@Composable
+private fun HazardRow(h: Hazard, onClick: () -> Unit) {
+    // One line each: colour bar, name, detail (cut short if need be), end time.
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable(onClick = onClick).padding(vertical = 1.5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(width = 3.dp, height = 13.dp).clip(RoundedCornerShape(1.5.dp)).background(Color(h.color or 0xFF000000.toInt())))
+        Spacer(Modifier.width(7.dp))
+        Text(
+            androidx.compose.ui.text.buildAnnotatedString {
+                withStyle(androidx.compose.ui.text.SpanStyle(color = Color.White, fontWeight = FontWeight.SemiBold)) { append(h.name) }
+                h.detail?.let { withStyle(androidx.compose.ui.text.SpanStyle(color = TextDim, fontSize = 11.sp)) { append("  $it") } }
+            },
+            fontSize = 12.5.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        if (h.untilMs > 0) Text(dev.squall.Clock.time(h.untilMs, withZone = false), color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
     }
 }
 

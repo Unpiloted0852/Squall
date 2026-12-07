@@ -46,6 +46,16 @@ data class Layers(
     val rings: Boolean = false,
     val radarOpacity: Float = 1f,
     val lightningMinutes: Int = 15,
+    /** Storm cell tracks from the selected radar: past positions and 15-minute forecasts. */
+    val stormTracks: Boolean = true,
+    /** Hail, mesocyclone and tornado vortex signature markers from the selected radar. */
+    val stormMarkers: Boolean = true,
+    /** Tornado and severe thunderstorm watches. */
+    val watches: Boolean = true,
+    /** SPC day 1 convective outlook. */
+    val outlook: Boolean = false,
+    /** SPC preliminary storm reports for today. */
+    val reports: Boolean = true,
 )
 
 /** A pre-rendered label bitmap; its top-left sits at (ox, oy) whole pixels from the anchor. */
@@ -63,6 +73,16 @@ class FlashBuf(val xyt: FloatArray, val count: Int, val baseMs: Long)
 /** One warning polygon outline (GL_LINES pairs in world coords) and its colour. */
 class AlertShape(val lines: FloatArray, val argb: Int)
 
+/**
+ * A shaded area (watch or outlook category) in world coords: triangle fans for every ring as
+ * GL_TRIANGLES (filled with the stencil, even-odd, so holes work), a quad covering it, and an
+ * optional outline as GL_LINES pairs.
+ */
+/** An area picked out on the map: its triangles (for the stencil) and its ring edges as line pairs. */
+class Highlight(val fans: FloatArray, val lines: FloatArray, val argb: Int)
+
+class AreaShape(val fans: FloatArray, val quad: FloatArray, val fill: Int, val lines: FloatArray, val stroke: Int)
+
 class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : GLSurfaceView.Renderer {
     @Volatile var cam: Cam = Cam(0.25, 0.4, 4.0, 1, 1, 1f)
     @Volatile var frame: RadarFrame? = null
@@ -72,6 +92,12 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
     /** Show lightning as of this time (a past radar frame), or null for live. */
     @Volatile var flashTimeMs: Long? = null
     @Volatile var alerts: List<AlertShape> = emptyList()
+    /** Watches and outlook areas, drawn under the radar, lowest first. */
+    @Volatile var areas: List<AreaShape> = emptyList()
+    /** Storm tracks: past and forecast lines, over the radar. */
+    @Volatile var stormLines: List<AlertShape> = emptyList()
+    /** The warning, watch or outlook area being shown in a sheet. */
+    @Volatile var highlight: Highlight? = null
     @Volatile var ringCenter: Pair<Double, Double>? = null
     /** Range ring spacing in km: 50 of the user's distance unit. */
     @Volatile var ringStepKm = 50.0
@@ -110,6 +136,12 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
     private var radarQuad = 0
     private var flashVbo = 0; private var flashCount = 0; private var flashSrc: FlashBuf? = null
     private var alertVbo = 0; private var alertSrc: List<AlertShape>? = null
+    private var areaVbo = 0; private var areaSrc: List<AreaShape>? = null
+    private class AreaRange(val fan: Int, val fanN: Int, val quad: Int, val fill: Int, val line: Int, val lineN: Int, val stroke: Int)
+    private var areaRanges = listOf<AreaRange>()
+    private var trackVbo = 0; private var trackSrc: List<AlertShape>? = null
+    private var hiVbo = 0; private var hiSrc: Highlight? = null
+    private var trackRanges = listOf<Triple<Int, Int, Int>>()
     private var alertRanges = listOf<Triple<Int, Int, Int>>() // first, count, argb
     private var ringVbo = 0; private var ringCount = 0; private var ringSrc: Pair<Double, Double>? = null
     private var rangeVbo = 0; private var rangeCount = 0; private var rangeSrc: Triple<Double, Double, Double>? = null
@@ -138,9 +170,11 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         land = vbo(base.land.verts, 2); lakes = vbo(base.lakes.verts, 2)
         coast = vbo(base.coast.verts, 2); countries = vbo(base.countries.verts, 2); states = vbo(base.states.verts, 2)
         counties = vbo(base.counties.verts, 2); roads = vbo(base.roads.verts, 2)
-        val ids = IntArray(5); glGenBuffers(5, ids, 0)
-        radarQuad = ids[0]; flashVbo = ids[1]; alertVbo = ids[2]; ringVbo = ids[3]; rangeVbo = ids[4]
-        gpuFrames.clear(); flashSrc = null; alertSrc = null; ringSrc = null; rangeSrc = null
+        val ids = IntArray(7); glGenBuffers(7, ids, 0)
+        radarQuad = ids[0]; flashVbo = ids[1]; alertVbo = ids[2]; ringVbo = ids[3]; rangeVbo = ids[4]; areaVbo = ids[5]; trackVbo = ids[6]
+        gpuFrames.clear(); flashSrc = null; alertSrc = null; ringSrc = null; rangeSrc = null; areaSrc = null; trackSrc = null
+        // Made on first use; a new context has none of the old buffers.
+        hiVbo = 0; hiSrc = null
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
     }
@@ -198,6 +232,9 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
             }
         }
 
+        // Watches and outlooks, shaded under the radar so echoes stay true to colour.
+        drawAreaFills(c)
+
         // Radar sweep.
         frame?.let { drawRadar(it, c, ly.radarOpacity) }
         trimFrames()
@@ -227,7 +264,10 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
 
         if (ly.rings) drawRings(c)
         drawRange(c)
+        drawAreaLines(c)
         if (ly.warnings) drawAlerts(c)
+        drawStormLines(c)
+        drawHighlight(c)
         if (ly.lightning) drawFlashes(c, ly.lightningMinutes)
     }
 
@@ -703,6 +743,131 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         for ((f, n, _) in alertRanges) glDrawArrays(GL_LINES, f, n)
         line(c.density * 1.8f)
         for ((f, n, col) in alertRanges) { color(mapProg, col); glDrawArrays(GL_LINES, f, n) }
+    }
+
+    private fun uploadAreas() {
+        val src = areas
+        if (src === areaSrc) return
+        areaSrc = src
+        val total = src.sumOf { it.fans.size + it.quad.size + it.lines.size }
+        val all = FloatArray(total)
+        var o = 0
+        val ranges = ArrayList<AreaRange>()
+        for (a in src) {
+            val f = o / 2; System.arraycopy(a.fans, 0, all, o, a.fans.size); o += a.fans.size
+            val q = o / 2; System.arraycopy(a.quad, 0, all, o, a.quad.size); o += a.quad.size
+            val l = o / 2; System.arraycopy(a.lines, 0, all, o, a.lines.size); o += a.lines.size
+            ranges += AreaRange(f, a.fans.size / 2, q, a.fill, l, a.lines.size / 2, a.stroke)
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, areaVbo)
+        glBufferData(GL_ARRAY_BUFFER, max(4, all.size * 4), if (all.isEmpty()) null else fb(all), GL_DYNAMIC_DRAW)
+        areaRanges = ranges
+    }
+
+    /** Fills each area with the stencil trick (even-odd, so holes cut out), one area at a time. */
+    private fun drawAreaFills(c: Cam) {
+        uploadAreas()
+        if (!stencil || areaRanges.isEmpty()) return
+        glUseProgram(mapProg); setCam(mapProg, c)
+        glBindBuffer(GL_ARRAY_BUFFER, areaVbo)
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, 0)
+        glEnable(GL_STENCIL_TEST)
+        for (r in areaRanges) {
+            if (r.fanN == 0 || (r.fill ushr 24) == 0) continue
+            glColorMask(false, false, false, false)
+            glStencilFunc(GL_ALWAYS, 0, 0xFF)
+            glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT)
+            glDrawArrays(GL_TRIANGLES, r.fan, r.fanN)
+            glColorMask(true, true, true, true)
+            glStencilFunc(GL_NOTEQUAL, 0, 0xFF)
+            glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO)
+            color(mapProg, r.fill)
+            glDrawArrays(GL_TRIANGLES, r.quad, 6)
+        }
+        glDisable(GL_STENCIL_TEST)
+    }
+
+    private fun drawAreaLines(c: Cam) {
+        if (areaRanges.none { it.lineN > 0 }) return
+        glUseProgram(mapProg); setCam(mapProg, c)
+        glBindBuffer(GL_ARRAY_BUFFER, areaVbo)
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, 0)
+        line(c.density * 1.2f)
+        for (r in areaRanges) if (r.lineN > 0) { color(mapProg, r.stroke); glDrawArrays(GL_LINES, r.line, r.lineN) }
+    }
+
+    /** Storm tracks: thin lines with a dark casing, so they read over any echo. */
+    /**
+     * A bold outline drawn only outside the area (the stencil masks the inside), so a watch made of
+     * many counties gets one clean edge without its inner county borders.
+     */
+    private fun drawHighlight(c: Cam) {
+        val h = highlight
+        if (h == null || !stencil || h.fans.isEmpty()) return
+        if (hiVbo == 0) hiVbo = IntArray(1).also { glGenBuffers(1, it, 0) }[0]
+        glBindBuffer(GL_ARRAY_BUFFER, hiVbo)
+        if (h !== hiSrc) {
+            hiSrc = h
+            glBufferData(GL_ARRAY_BUFFER, (h.fans.size + h.lines.size) * 4, fb(h.fans + h.lines), GL_DYNAMIC_DRAW)
+        }
+        val fanN = h.fans.size / 2; val lineN = h.lines.size / 2
+        glUseProgram(mapProg); setCam(mapProg, c)
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, 0)
+        glEnable(GL_STENCIL_TEST)
+        glColorMask(false, false, false, false)
+        glStencilFunc(GL_ALWAYS, 0, 0xFF)
+        glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT)
+        glDrawArrays(GL_TRIANGLES, 0, fanN)
+        glColorMask(true, true, true, true)
+        glStencilFunc(GL_EQUAL, 0, 0xFF)
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP)
+        // Phones cap the line width, so build the thick edge from copies shifted around a circle;
+        // that also rounds its corners. Only the outer half shows past the stencil.
+        val loc = glGetUniformLocation(mapProg, "u_center")
+        fun ring(radiusDp: Float, argb: Int) {
+            color(mapProg, argb)
+            val r = radiusDp * c.density / c.scale
+            for (k in 0 until 12) {
+                val a = k * Math.PI / 6
+                glUniform2f(loc, (c.cx + r * kotlin.math.cos(a)).toFloat(), (c.cy + r * kotlin.math.sin(a)).toFloat())
+                glDrawArrays(GL_LINES, fanN, lineN)
+            }
+        }
+        line(c.density * 2f)
+        ring(4.2f, 0xB3000000.toInt())
+        ring(2.6f, h.argb or 0xFF000000.toInt())
+        ring(1.2f, h.argb or 0xFF000000.toInt())
+        glUniform2f(loc, c.cx.toFloat(), c.cy.toFloat())
+        glDrawArrays(GL_LINES, fanN, lineN)
+        glClear(GL_STENCIL_BUFFER_BIT)
+        glDisable(GL_STENCIL_TEST)
+    }
+
+    private fun drawStormLines(c: Cam) {
+        val src = stormLines
+        if (src !== trackSrc) {
+            trackSrc = src
+            val all = FloatArray(src.sumOf { it.lines.size })
+            var o = 0
+            val ranges = ArrayList<Triple<Int, Int, Int>>()
+            for (a in src) { System.arraycopy(a.lines, 0, all, o, a.lines.size); ranges += Triple(o / 2, a.lines.size / 2, a.argb); o += a.lines.size }
+            glBindBuffer(GL_ARRAY_BUFFER, trackVbo)
+            glBufferData(GL_ARRAY_BUFFER, max(4, all.size * 4), if (all.isEmpty()) null else fb(all), GL_DYNAMIC_DRAW)
+            trackRanges = ranges
+        }
+        if (trackRanges.isEmpty()) return
+        glUseProgram(mapProg); setCam(mapProg, c)
+        glBindBuffer(GL_ARRAY_BUFFER, trackVbo)
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, 0)
+        line(c.density * 2.6f)
+        color(mapProg, 0x99000000.toInt())
+        for ((f, n, _) in trackRanges) glDrawArrays(GL_LINES, f, n)
+        line(c.density * 1.2f)
+        for ((f, n, col) in trackRanges) { color(mapProg, col); glDrawArrays(GL_LINES, f, n) }
     }
 
     private fun drawFlashes(c: Cam, minutes: Int) {
