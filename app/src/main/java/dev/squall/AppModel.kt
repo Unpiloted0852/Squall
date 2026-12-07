@@ -245,6 +245,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
 
     init {
+        dev.squall.data.Opera.diskDir = java.io.File(app.cacheDir, "opera")
+        dev.squall.data.Mrms.diskDir = java.io.File(app.cacheDir, "mrms")
         viewModelScope.launch {
             val b = withContext(Dispatchers.IO) { BaseMap.load(app) }
             base = b
@@ -500,12 +502,17 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 compCrop = crop
                 if (!reuse) {
                     loading = true; error = null; compFull = false
+                    // Recent frames already on the phone show at once, while the server is asked for newer ones.
+                    src.saved(1).lastOrNull()?.takeIf { System.currentTimeMillis() - it.timeMs < 30 * 60_000L }?.let { r ->
+                        runCatching { src.load(r, crop) }.getOrNull()?.let { frames = listOf(it) }
+                    }
                     val refs = src.latest(loopCount)
                     if (refs.isEmpty()) { error = "No composite data right now"; loading = false; return@launch }
-                    val newest = src.load(refs.last(), crop)
+                    val newest = frames.lastOrNull()?.takeIf { it.timeMs == refs.last().timeMs } ?: src.load(refs.last(), crop)
                     frames = listOf(newest)
-                    val gate = Semaphore(2)
-                    val older = refs.dropLast(1).map { r ->
+                    // Several at once: the European cache is slow per request more than per byte.
+                    val gate = Semaphore(4)
+                    val older = refs.dropLast(1).reversed().map { r ->
                         async { gate.withPermit { runCatching { src.load(r, compCrop ?: crop) }.getOrNull() } }
                     }.awaitAll().filterNotNull()
                     frames = (older + frames).sortedBy { it.timeMs }

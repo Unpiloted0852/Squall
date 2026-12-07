@@ -38,6 +38,10 @@ class Mrms private constructor(
         val CARIB = Mrms("CARIB", "Caribbean", "Composite of Caribbean radars", 3000, 1500, 24.995, -89.995, 0.01)
         val GUAM = Mrms("GUAM", "Guam", "Composite of Guam's radar", 2000, 1800, 17.9975, 140.0025, 0.005)
 
+        /** Where unpacked-ready mosaics are kept between runs; set by the app. */
+        @Volatile var diskDir: java.io.File? = null
+        private const val DISK_FILES = 14
+
         private val raws = object : LinkedHashMap<String, Raw>(32, 0.75f, true) {
             override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Raw>) = size > 40
         }
@@ -50,15 +54,27 @@ class Mrms private constructor(
         val ref: Float, val binScale: Int, val decScale: Int, val zlib: ByteArray,
     )
 
+    /** The size of the last file fetched (first guess from the grid), so its pieces can all start at once. */
+    @Volatile private var lastSize = cols.toLong() * rows / 16
+
     private fun timeOf(key: String): Long? = runCatching {
         synchronized(stampFmt) { stampFmt.parse(key.substringAfterLast('_').substringBefore(".grib2"))!!.time }
     }.getOrNull()
+
+    private fun keyAt(ms: Long) = prefix(ms) + "MRMS_${PRODUCT}_${synchronized(stampFmt) { stampFmt.format(ms) }}.grib2.gz"
 
     private fun prefix(dayMs: Long) = "$domain/$PRODUCT/${synchronized(dayFmt) { dayFmt.format(dayMs) }}/"
 
     /** The newest [count] mosaics, oldest first. */
     override suspend fun latest(count: Int): List<FrameRef> {
         val now = System.currentTimeMillis()
+        // Mosaics come every two minutes: list only the last stretch of today rather than the whole day.
+        val from = now - (count * 2 + 20) * 60_000L
+        if (synchronized(dayFmt) { dayFmt.format(from) == dayFmt.format(now) }) {
+            val keys = Net.s3List(BUCKET, prefix(now), startAfter = keyAt(from))
+            val refs = keys.mapNotNull { k -> timeOf(k)?.let { FrameRef(k, it) } }
+            if (refs.size >= count) return refs.sortedBy { it.timeMs }.takeLast(count)
+        }
         val out = ArrayList<FrameRef>()
         for (back in 0..1) {
             val keys = Net.s3List(BUCKET, prefix(now - back * 86_400_000L))
@@ -77,10 +93,58 @@ class Mrms private constructor(
     /** The mosaic for [ref], downloaded once and kept compressed. */
     suspend fun raw(ref: FrameRef): Raw {
         synchronized(raws) { raws[ref.key] }?.let { return it }
-        val gz = Net.bytes("https://$BUCKET.s3.amazonaws.com/${ref.key}")
-        val r = withContext(Dispatchers.Default) { parse(GZIPInputStream(gz.inputStream()).readBytes(), ref.timeMs) }
+        val r = withContext(Dispatchers.IO) { readSaved(ref) } ?: run {
+            // One connection to the bucket is slow on a phone; several side by side are not.
+            val gz = Net.bytesInParallel("https://$BUCKET.s3.amazonaws.com/${ref.key}", 256 * 1024, lastSize)
+            lastSize = gz.size.toLong()
+            withContext(Dispatchers.Default) { parse(GZIPInputStream(gz.inputStream()).readBytes(), ref.timeMs) }
+                .also { withContext(Dispatchers.IO) { keep(ref, it) } }
+        }
         synchronized(raws) { raws[ref.key] = r }
         return r
+    }
+
+    // ---- Saved on the device ----
+
+    private fun diskFile(key: String) =
+        diskDir?.let { java.io.File(java.io.File(it, domain), key.substringAfterLast('_').substringBefore(".grib2") + ".mrms") }
+
+    override fun saved(count: Int): List<FrameRef> {
+        val dir = diskDir?.let { java.io.File(it, domain) } ?: return emptyList()
+        val names = dir.listFiles { x -> x.name.endsWith(".mrms") }?.map { it.name.removeSuffix(".mrms") } ?: return emptyList()
+        // The same keys the bucket lists, so a frame shown from here isn't loaded twice.
+        return names.mapNotNull { n -> timeOf("_$n.grib2")?.let { t -> FrameRef(keyAt(t), t) } }
+            .sortedBy { it.timeMs }.takeLast(count)
+    }
+
+    private fun readSaved(ref: FrameRef): Raw? = runCatching {
+        val f = diskFile(ref.key)?.takeIf { it.isFile } ?: return null
+        java.io.DataInputStream(f.inputStream().buffered()).use { d ->
+            require(d.readInt() == 0x4D524D31)
+            val cols = d.readInt(); val rows = d.readInt()
+            val lat0 = d.readDouble(); val lon0 = d.readDouble(); val dLat = d.readDouble(); val dLon = d.readDouble()
+            val refV = d.readFloat(); val bs = d.readInt(); val ds = d.readInt()
+            val z = ByteArray(d.readInt()); d.readFully(z)
+            Raw(ref.timeMs, cols, rows, lat0, lon0, dLat, dLon, refV, bs, ds, z)
+        }
+    }.getOrNull()
+
+    /** Saves a mosaic's compressed grid and drops the oldest beyond [DISK_FILES]. */
+    private fun keep(ref: FrameRef, r: Raw) {
+        val f = diskFile(ref.key) ?: return
+        runCatching {
+            f.parentFile?.mkdirs()
+            val tmp = java.io.File(f.parentFile, f.name + ".part")
+            java.io.DataOutputStream(tmp.outputStream().buffered()).use { d ->
+                d.writeInt(0x4D524D31); d.writeInt(r.cols); d.writeInt(r.rows)
+                d.writeDouble(r.lat0); d.writeDouble(r.lon0); d.writeDouble(r.dLat); d.writeDouble(r.dLon)
+                d.writeFloat(r.ref); d.writeInt(r.binScale); d.writeInt(r.decScale)
+                d.writeInt(r.zlib.size); d.write(r.zlib)
+            }
+            tmp.renameTo(f)
+            // Names are the time, so they sort oldest first.
+            f.parentFile?.listFiles { x -> x.name.endsWith(".mrms") }?.sortedBy { it.name }?.dropLast(DISK_FILES)?.forEach { it.delete() }
+        }
     }
 
     /** The frame for [ref], unpacked for [crop]. */
@@ -146,9 +210,14 @@ class Mrms private constructor(
 
         val out = ByteArray(cw * ch)
         val rowBytes = r.cols * 2
+        // Columns right of the crop are never needed: PNG filters only look left and up.
+        val used = c1 * 2
         var prev = ByteArray(rowBytes); var cur = ByteArray(rowBytes)
-        val line = ByteArray(rowBytes + 1)
+        var line = ByteArray(rowBytes + 1)
         val acc = IntArray(cw)
+        // Rows above the crop are unfiltered only from the last one that doesn't depend on the row before it;
+        // until then their filtered bytes wait here.
+        val waiting = ArrayList<ByteArray>(); val spare = ArrayList<ByteArray>()
         val inf = Inflater()
         inf.setInput(r.zlib)
         try {
@@ -159,8 +228,19 @@ class Mrms private constructor(
                     if (n == 0 && (inf.finished() || inf.needsInput())) error("PNG data ended early")
                     got += n
                 }
-                unfilter(line, cur, prev)
-                if (y >= r0) {
+                if (y < r0) {
+                    val f = line[0].toInt()
+                    if (f == 0 || f == 1) { spare.addAll(waiting); waiting.clear() }
+                    waiting.add(line)
+                    line = if (spare.isEmpty()) ByteArray(rowBytes + 1) else spare.removeAt(spare.size - 1)
+                    continue
+                }
+                if (waiting.isNotEmpty()) {
+                    for (w in waiting) { unfilter(w, cur, prev, used); val t = prev; prev = cur; cur = t }
+                    waiting.clear(); spare.clear()
+                }
+                unfilter(line, cur, prev, used)
+                run {
                     for (oc in 0 until cw) {
                         var m = acc[oc]
                         val cs = c0 + oc * s; val ce = min(cs + s, c1)
@@ -186,8 +266,7 @@ class Mrms private constructor(
     }
 
     /** PNG row filters, two bytes per pixel. [line] starts with the filter type. */
-    private fun unfilter(line: ByteArray, cur: ByteArray, prev: ByteArray) {
-        val n = cur.size
+    private fun unfilter(line: ByteArray, cur: ByteArray, prev: ByteArray, n: Int) {
         when (line[0].toInt()) {
             0 -> System.arraycopy(line, 1, cur, 0, n)
             1 -> for (i in 0 until n) cur[i] = (line[i + 1] + (if (i >= 2) cur[i - 2] else 0)).toByte()

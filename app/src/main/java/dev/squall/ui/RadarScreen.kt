@@ -111,6 +111,13 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
         } else ctl.show(WindowInsetsCompat.Type.systemBars())
     }
     BackHandler(fullscreen) { fullscreen = false }
+    // Starting an update brings the radar screen forward, where its download card shows.
+    val updating = dev.squall.Updater.progress != null
+    LaunchedEffect(updating) {
+        if (updating) {
+            sheet = Sheet.NONE; alertShown = null; areaShown = null; stormShown = null; stationInfo = null
+        }
+    }
 
     // Measured, not read from the configuration: this activity handles rotation itself.
     var rootSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
@@ -368,13 +375,14 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
         @Composable fun BottomPanels() {
             if (!fullscreen) {
             Spacer(Modifier.height(8.dp))
+            // Right above the panels, at the top of the bottom stack.
+            LocalRadarChip(vm, cam) { s -> vm.selectSite(s) }
             if (vm.displayFrames.size > 1) { Timeline(vm); Spacer(Modifier.height(6.dp)) }
             Legend(vm.product, frame)
             Spacer(Modifier.height(6.dp))
             Toolbar(vm, onSites = { sheet = Sheet.SITES }, onProducts = { sheet = Sheet.PRODUCTS }, onLayers = { sheet = Sheet.LAYERS }) {
                 vm.site?.let { vm.setFollowing(false); mapView?.setCamera(it.lat, it.lon, 6.3, true) }
             }
-            LocalRadarChip(vm, cam) { s -> vm.selectSite(s) }
             }
         }
 
@@ -522,7 +530,7 @@ private fun LocalRadarChip(vm: AppModel, cam: dev.squall.map.Cam?, onSwitch: (de
     LaunchedEffect(s?.icao) { if (s == null) dismissed = null }
     AnimatedVisibility(s != null && s.icao != dismissed, enter = fadeIn(), exit = fadeOut()) {
         val site = s ?: return@AnimatedVisibility
-        Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().padding(bottom = 6.dp), contentAlignment = Alignment.Center) {
             Row(
                 Modifier.clip(RoundedCornerShape(16.dp)).background(Panel).border(1.dp, PanelLine, RoundedCornerShape(16.dp))
                     .clickable { onSwitch(site) }.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),

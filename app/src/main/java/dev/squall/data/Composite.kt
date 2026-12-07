@@ -134,6 +134,8 @@ abstract class CompositeSource(
     val geo: GridGeo,
 ) {
     abstract suspend fun latest(count: Int): List<FrameRef>
+    /** Frames already on this device, oldest first, to show while [latest] asks the server. */
+    open fun saved(count: Int): List<FrameRef> = emptyList()
     abstract suspend fun since(after: FrameRef?): List<FrameRef>
     abstract suspend fun load(ref: FrameRef, crop: Crop): RadarFrame
     /** Whether the grid has data at all at this cell (outside the network's reach is still "in" the grid). */
@@ -155,10 +157,12 @@ abstract class CompositeSource(
         }
         vc0 = floor(vc0 + 0.5); vc1 = floor(vc1 + 0.5) + 1; vr0 = floor(vr0 + 0.5); vr1 = floor(vr1 + 0.5) + 1
         if (vc1 < 0 || vc0 >= cols || vr1 < 0 || vr0 >= rows) return null
-        // Unpack a view's width beyond each side, so panning a little doesn't need another pass.
+        // Unpack a third of a view beyond each side, so panning a little doesn't need another pass;
+        // more would mean downloading far more than is on screen.
         val w = vc1 - vc0; val h = vr1 - vr0
-        val c0 = (vc0 - w).coerceIn(0.0, cols.toDouble()).toInt(); val c1 = (vc1 + w).coerceIn(0.0, cols.toDouble()).toInt()
-        val r0 = (vr0 - h).coerceIn(0.0, rows.toDouble()).toInt(); val r1 = (vr1 + h).coerceIn(0.0, rows.toDouble()).toInt()
+        val mw = w * MARGIN; val mh = h * MARGIN
+        val c0 = (vc0 - mw).coerceIn(0.0, cols.toDouble()).toInt(); val c1 = (vc1 + mw).coerceIn(0.0, cols.toDouble()).toInt()
+        val r0 = (vr0 - mh).coerceIn(0.0, rows.toDouble()).toInt(); val r1 = (vr1 + mh).coerceIn(0.0, rows.toDouble()).toInt()
         // About one grid cell per screen pixel, and never more than MAX_SIDE cells a side.
         val perPx = max(w / c.width, h / c.height)
         val step = max(max(1, floor(perPx).toInt()), ceil(max(c1 - c0, r1 - r0) / MAX_SIDE.toDouble()).toInt())
@@ -187,6 +191,8 @@ abstract class CompositeSource(
     companion object {
         /** The largest piece unpacked at once, per side; also keeps within every phone's texture limit. */
         const val MAX_SIDE = 2048
+        /** How much beyond the view, as a fraction of its size on each side, is unpacked. */
+        const val MARGIN = 0.35
 
         val VALUES = FloatArray(256) { c -> if (c < 2) Float.NaN else -32f + (c - 2) * 0.5f }
         val PALETTE = IntArray(256) { c -> if (VALUES[c].isNaN()) 0 else Products.color(ProductKind.REF, VALUES[c]) }

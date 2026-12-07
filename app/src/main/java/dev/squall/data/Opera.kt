@@ -1,6 +1,7 @@
 package dev.squall.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -40,30 +41,66 @@ object Opera : CompositeSource(
         Net.s3List("", synchronized(hourFmt) { hourFmt.format(ms) }, base = BASE)
             .mapNotNull { k -> timeOf(k)?.let { FrameRef(k, it) } }
 
-    override suspend fun latest(count: Int): List<FrameRef> {
+    override suspend fun latest(count: Int): List<FrameRef> = kotlinx.coroutines.coroutineScope {
         val now = System.currentTimeMillis()
-        val out = ArrayList<FrameRef>()
-        // Twelve a hour; look back far enough for the loop, plus the hour that may not have started.
-        for (back in 0..(count / 12 + 2)) {
-            out.addAll(hour(now - back * 3_600_000L))
-            if (out.size >= count && back >= 1) break
-        }
-        return out.distinctBy { it.key }.sortedBy { it.timeMs }.takeLast(count)
+        // Twelve an hour; the hours the loop needs, plus one in case this hour has only just begun.
+        // Listed together: each listing is a slow round trip to the server.
+        val hours = (0..(count + 11) / 12 + 1).map { back -> async { runCatching { hour(now - back * 3_600_000L) }.getOrDefault(emptyList()) } }
+        hours.flatMap { it.await() }.distinctBy { it.key }.sortedBy { it.timeMs }.takeLast(count)
     }
 
     override suspend fun since(after: FrameRef?): List<FrameRef> {
         val now = System.currentTimeMillis()
-        val refs = hour(now - 3_600_000L) + hour(now)
+        val refs = kotlinx.coroutines.coroutineScope {
+            val prev = async { hour(now - 3_600_000L) }; val cur = async { hour(now) }
+            prev.await() + cur.await()
+        }
         return refs.filter { after == null || it.timeMs > after.timeMs }.sortedBy { it.timeMs }
     }
 
+    /** Where whole files are kept between runs (the app's cache), so reopening the composite is quick. */
+    @Volatile var diskDir: java.io.File? = null
+    private const val DISK_FILES = 14
+
+    private fun diskFile(key: String) = diskDir?.let { java.io.File(it, key.substringAfterLast('/')) }
+
     private suspend fun file(ref: FrameRef, crop: Crop): Hdf5 {
         synchronized(files) { files[ref.key] }?.let { return it }
+        val saved = diskFile(ref.key)?.takeIf { it.isFile }
         val part = (crop.c1 - crop.c0).toDouble() * (crop.r1 - crop.r0) / (cols.toDouble() * rows)
-        val h = if (part < 0.35) withContext(Dispatchers.IO) { Hdf5(RangeSource(Net.http, BASE + ref.key)) }
-        else Net.bytes(BASE + ref.key).let { b -> withContext(Dispatchers.Default) { Hdf5(ArraySource(b)) } }
+        val h = when {
+            saved != null -> withContext(Dispatchers.IO) { Hdf5(ArraySource(saved.readBytes())) }
+            // A small part of the grid: fetch only its chunks.
+            part < 0.35 -> withContext(Dispatchers.IO) { Hdf5(RangeSource(Net.http, BASE + ref.key)) }
+            else -> Net.bytesInParallel(BASE + ref.key).let { b ->
+                withContext(Dispatchers.IO) { keep(ref.key, b) }
+                withContext(Dispatchers.Default) { Hdf5(ArraySource(b)) }
+            }
+        }
         synchronized(files) { files[ref.key] = h }
         return h
+    }
+
+    private val dayFmt = SimpleDateFormat("yyyy/MM/dd/'OPERA/COMP/'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+
+    override fun saved(count: Int): List<FrameRef> {
+        val names = diskDir?.listFiles { x -> x.name.endsWith("@DBZH.h5") }?.map { it.name } ?: return emptyList()
+        // The same keys the server lists, so a frame shown from here isn't loaded twice.
+        return names.mapNotNull { n -> timeOf(n)?.let { t -> FrameRef(synchronized(dayFmt) { dayFmt.format(t) } + n, t) } }
+            .sortedBy { it.timeMs }.takeLast(count)
+    }
+
+    /** Saves a downloaded file and drops the oldest beyond [DISK_FILES]. */
+    private fun keep(key: String, b: ByteArray) {
+        val f = diskFile(key) ?: return
+        runCatching {
+            f.parentFile?.mkdirs()
+            val tmp = java.io.File(f.parentFile, f.name + ".part")
+            tmp.writeBytes(b)
+            tmp.renameTo(f)
+            // Names start with the time, so they sort oldest first.
+            f.parentFile?.listFiles { x -> x.name.endsWith(".h5") }?.sortedBy { it.name }?.dropLast(DISK_FILES)?.forEach { it.delete() }
+        }
     }
 
     override suspend fun load(ref: FrameRef, crop: Crop): RadarFrame {

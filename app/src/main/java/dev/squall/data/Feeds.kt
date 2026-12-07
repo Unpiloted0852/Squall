@@ -36,6 +36,47 @@ object Net {
 
     suspend fun text(url: String, headers: Map<String, String> = emptyMap()) = String(bytes(url, headers))
 
+    /**
+     * A whole file in pieces fetched side by side, for servers that are slow per connection. The
+     * first piece also tells the file's size; a server that ignores ranges just sends it all.
+     */
+    suspend fun bytesInParallel(url: String, piece: Int = 512 * 1024, sizeGuess: Long = 0): ByteArray = withContext(Dispatchers.IO) {
+        fun range(a: Long, b: Long): Pair<ByteArray, Long?> {
+            val req = Request.Builder().url(url).header("Range", "bytes=$a-$b").build()
+            http.newCall(req).execute().use { r ->
+                // A guessed piece that starts past the end.
+                if (r.code == 416) return ByteArray(0) to r.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
+                if (!r.isSuccessful) throw IOException("HTTP ${r.code} for $url")
+                val body = r.body!!.bytes()
+                return body to (if (r.code == 206) r.header("Content-Range")?.substringAfter('/')?.toLongOrNull() else null)
+            }
+        }
+        // With a guess at the size, the pieces it covers start together rather than after the first.
+        val early = coroutineScope {
+            (1 until ((sizeGuess + piece - 1) / piece).toInt()).map { k -> async { range(k.toLong() * piece, (k + 1L) * piece - 1).first } }
+                .let { rest -> range(0, piece - 1L) to rest }
+        }.let { (f, rest) -> f to rest.awaitAll() }
+        val (first, total) = early.first
+        if (total == null || total <= first.size) return@withContext first
+        val out = ByteArray(total.toInt())
+        System.arraycopy(first, 0, out, 0, first.size)
+        var at = first.size.toLong()
+        for (b in early.second) {
+            if (at >= total || b.isEmpty()) break
+            System.arraycopy(b, 0, out, at.toInt(), minOf(b.size.toLong(), total - at).toInt()); at += b.size
+        }
+        coroutineScope {
+            val parts = ArrayList<kotlinx.coroutines.Deferred<Unit>>()
+            while (at < total) {
+                val a = at; val b = minOf(total, at + piece) - 1
+                parts += async { val (bytes, _) = range(a, b); System.arraycopy(bytes, 0, out, a.toInt(), minOf(bytes.size, out.size - a.toInt())) }
+                at = b + 1
+            }
+            parts.awaitAll()
+        }
+        out
+    }
+
     private class Held(val bytes: ByteArray, val etag: String?, val lastMod: String?)
     private val held = object : LinkedHashMap<String, Held>(16, 0.75f, true) {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Held>) = size > 32

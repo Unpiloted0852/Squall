@@ -10,6 +10,8 @@ import java.util.zip.Inflater
 interface ByteSource {
     val size: Long
     fun read(off: Long, len: Int): ByteArray
+    /** Hint that these (offset, length) ranges are about to be read, so they can be fetched together. */
+    fun prefetch(ranges: List<Pair<Long, Int>>) {}
 }
 
 class ArraySource(private val b: ByteArray) : ByteSource {
@@ -65,6 +67,48 @@ class RangeSource(private val http: OkHttpClient, private val url: String, known
         return out.toByteArray()
     }
 
+    /**
+     * Fetches the given ranges at once: neighbouring small reads merge into one request of up to
+     * [SPAN] blocks, and the requests run in parallel. Over a slow, distant server the round trips,
+     * not the bytes, are what take the time.
+     */
+    override fun prefetch(ranges: List<Pair<Long, Int>>) {
+        if (whole != null || ranges.isEmpty()) return
+        val needBlocks = java.util.TreeSet<Long>()
+        val bigs = ArrayList<Pair<Long, Int>>()
+        for ((off, len) in ranges) {
+            if (len <= 0) continue
+            if (len > BLOCK * 2) { if (synchronized(big) { big[off] } == null) bigs += off to len }
+            else for (bi in off / BLOCK..(off + len - 1) / BLOCK) if (synchronized(blocks) { blocks[bi] } == null) needBlocks += bi
+        }
+        val tasks = ArrayList<java.util.concurrent.Callable<Unit>>()
+        // Runs of neighbouring blocks, each one request.
+        var start = -1L; var n = 0
+        fun flush() {
+            if (n == 0) return
+            val s0 = start; val cnt = n
+            tasks += java.util.concurrent.Callable {
+                val b = fetch(s0 * BLOCK, cnt * BLOCK)
+                if (whole == null) for (i in 0 until cnt) {
+                    val a = i * BLOCK
+                    if (a >= b.size) break
+                    synchronized(blocks) { blocks[s0 + i] = b.copyOfRange(a, minOf(b.size, a + BLOCK)) }
+                }
+            }
+            n = 0
+        }
+        for (bi in needBlocks) {
+            if (n > 0 && (bi != start + n || n >= SPAN)) flush()
+            if (n == 0) start = bi
+            n++
+        }
+        flush()
+        for ((off, len) in bigs) tasks += java.util.concurrent.Callable { val b = fetch(off, len); synchronized(big) { big[off] = b } }
+        if (tasks.size == 1) { tasks[0].call(); return }
+        // Failures are left for the ordinary read to retry and report.
+        pool.invokeAll(tasks)
+    }
+
     private fun fetch(off: Long, len: Int): ByteArray {
         requests++
         val req = Request.Builder().url(url).header("Range", "bytes=$off-${off + len - 1}").build()
@@ -81,7 +125,12 @@ class RangeSource(private val http: OkHttpClient, private val url: String, known
         }
     }
 
-    companion object { const val BLOCK = 32 * 1024 }
+    companion object {
+        const val BLOCK = 32 * 1024
+        /** Most blocks merged into one request. */
+        const val SPAN = 16
+        private val pool = java.util.concurrent.Executors.newFixedThreadPool(6) { r -> Thread(r, "range-fetch").apply { isDaemon = true } }
+    }
 }
 
 /**
@@ -440,30 +489,47 @@ class Hdf5(private val src: ByteSource) {
         return ids
     }
 
-    /** Walks a version 1 chunk B-tree and hands each chunk that passes [want] (decoded) to [sink]. */
+    private class Leaf(val offs: LongArray, val addr: Long, val size: Int, val mask: Int)
+
+    /**
+     * Walks a version 1 chunk B-tree and hands each chunk that passes [want] (decoded) to [sink].
+     * Level by level, so each level's nodes, and then all the wanted chunks, can be fetched at once.
+     */
     private fun chunks(
         node: Long, ndp1: Int, cdims: IntArray, dims: LongArray, es: Int, filters: List<Int>,
         want: ((LongArray) -> Boolean)?, sink: (LongArray, IntArray, ByteArray) -> Unit,
     ) {
-        val hd = src.read(node, 8 + 2 * so)
-        require(String(hd, 0, 4, Charsets.US_ASCII) == "TREE") { "bad chunk B-tree" }
-        val level = hd[5].toInt()
-        val entries = le(hd, 6, 2).toInt()
-        val keySize = 8 + 8 * ndp1
-        val body = src.read(node + 8 + 2 * so, entries * (keySize + so) + keySize)
         val rank = dims.size
+        val keySize = 8 + 8 * ndp1
+        val leaves = ArrayList<Leaf>()
+        var nodes = listOf(node)
+        while (nodes.isNotEmpty()) {
+            // A node is a short header plus at most a few KB of keys and child addresses.
+            if (nodes.size > 1) src.prefetch(nodes.map { it to 4096 })
+            val next = ArrayList<Long>()
+            for (n in nodes) {
+                val hd = src.read(n, 8 + 2 * so)
+                require(String(hd, 0, 4, Charsets.US_ASCII) == "TREE") { "bad chunk B-tree" }
+                val level = hd[5].toInt()
+                val entries = le(hd, 6, 2).toInt()
+                val body = src.read(n + 8 + 2 * so, entries * (keySize + so) + keySize)
+                for (i in 0 until entries) {
+                    val k = i * (keySize + so)
+                    val child = le(body, k + keySize, so)
+                    if (level > 0) { next += child; continue }
+                    val offs = LongArray(rank) { le(body, k + 8 + 8 * it, 8) }
+                    if (want != null && !want(offs)) continue
+                    leaves += Leaf(offs, child, le(body, k, 4).toInt(), le(body, k + 4, 4).toInt())
+                }
+            }
+            nodes = next
+        }
+        src.prefetch(leaves.map { it.addr to it.size })
         val chunkElems = cdims.take(rank).fold(1) { a, b -> a * b }
-        for (i in 0 until entries) {
-            val k = i * (keySize + so)
-            val csz = le(body, k, 4).toInt()
-            val mask = le(body, k + 4, 4).toInt()
-            val offs = LongArray(rank) { le(body, k + 8 + 8 * it, 8) }
-            val child = le(body, k + keySize, so)
-            if (level > 0) { chunks(child, ndp1, cdims, dims, es, filters, want, sink); continue }
-            if (want != null && !want(offs)) continue
-            var data = src.read(child, csz)
+        fun decode(l: Leaf): ByteArray {
+            var data = src.read(l.addr, l.size)
             for ((fi, f) in filters.withIndex().reversed()) {
-                if (mask and (1 shl fi) != 0) continue
+                if (l.mask and (1 shl fi) != 0) continue
                 data = when (f) {
                     1 -> inflate(data, chunkElems * es)
                     2 -> unshuffle(data, es)
@@ -471,7 +537,22 @@ class Hdf5(private val src: ByteSource) {
                     else -> error("HDF5 filter $f")
                 }
             }
-            sink(offs, cdims, data)
+            return data
+        }
+        if (leaves.size < 2) { for (l in leaves) sink(l.offs, cdims, decode(l)); return }
+        // Decompress on several cores, a few chunks ahead of the (single-threaded) sink, which keeps
+        // memory bounded: radar composite chunks run to megabytes each once inflated.
+        val ahead = ArrayDeque<java.util.concurrent.Future<ByteArray>>()
+        var next = 0
+        fun submit() { while (ahead.size < DECODE_AHEAD && next < leaves.size) { val l = leaves[next++]; ahead += decodePool.submit<ByteArray> { decode(l) } } }
+        try {
+            for (l in leaves) {
+                submit()
+                val data = try { ahead.removeFirst().get() } catch (e: java.util.concurrent.ExecutionException) { throw e.cause ?: e }
+                sink(l.offs, cdims, data)
+            }
+        } finally {
+            ahead.forEach { it.cancel(true) }
         }
     }
 
@@ -519,6 +600,11 @@ class Hdf5(private val src: ByteSource) {
 
     companion object {
         private const val UNDEF = -1L
+        /** Chunks decompressed ahead of the one being used. */
+        private const val DECODE_AHEAD = 4
+        private val decodePool: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newFixedThreadPool(
+            maxOf(2, minOf(4, Runtime.getRuntime().availableProcessors() - 1)),
+        ) { r -> Thread(r, "hdf5-decode").apply { isDaemon = true } }
 
         fun le(b: ByteArray, o: Int, n: Int): Long {
             var v = 0L
