@@ -304,6 +304,11 @@ object AlertFeed {
     private val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
 
     private var etag: String? = null
+    /** The warnings from the last call that got any, for a second reader in the same process. */
+    @Volatile var last: List<Alert>? = null; private set
+
+    /** Active warnings, whether or not they changed since the last call. */
+    suspend fun current(): List<Alert> = fetch() ?: last ?: emptyList()
 
     /** Active warnings, or null if nothing changed since the last call. */
     suspend fun fetch(): List<Alert>? {
@@ -312,7 +317,7 @@ object AlertFeed {
         val (body, tag) = Net.conditional(url, etag, mapOf("User-Agent" to USER_AGENT, "Accept" to "application/geo+json"))
             ?: return null
         val json = JSONObject(body)
-        val feats = json.optJSONArray("features") ?: return emptyList()
+        val feats = json.optJSONArray("features") ?: return emptyList<Alert>().also { last = it }
         val out = ArrayList<Alert>()
         for (i in 0 until feats.length()) {
             val f = feats.getJSONObject(i)
@@ -354,7 +359,7 @@ object AlertFeed {
         // Draw order: least to most severe, so tornado outlines end up on top.
         val rank = mapOf("Tornado Warning" to 9, "Extreme Wind Warning" to 8, "Severe Thunderstorm Warning" to 6)
         etag = tag
-        return out.sortedBy { rank[it.event] ?: 1 }
+        return out.sortedBy { rank[it.event] ?: 1 }.also { last = it }
     }
 
     private fun addPoly(poly: JSONArray, rings: MutableList<List<Pair<Double, Double>>>) {

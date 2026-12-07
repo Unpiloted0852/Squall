@@ -79,6 +79,12 @@ object Clock {
     fun time(ms: Long, seconds: Boolean = false, withZone: Boolean = true) = fmt(ms, "", seconds, withZone)
     /** "Sat 11:04 PM". */
     fun dayTime(ms: Long) = fmt(ms, "EEE ", false, true)
+    /** The time, with the weekday in front when it isn't today: "6:00 AM" or "Mon 6:00 AM". */
+    fun timeSoon(ms: Long, withZone: Boolean = false): String {
+        val z = zoneId()
+        val sameDay = Instant.ofEpochMilli(ms).atZone(z).toLocalDate() == Instant.now().atZone(z).toLocalDate()
+        return fmt(ms, if (sameDay) "" else "EEE ", false, withZone)
+    }
     /** "Dec 5, 11:04 PM". */
     fun dateTime(ms: Long) = fmt(ms, "MMM d, ", false, true)
 }

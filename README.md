@@ -26,6 +26,7 @@ Weather radar and live lightning for Android.
 - Tornado and severe thunderstorm watches, the SPC day 1 outlook and today's storm reports
 - Storm tracks with 15-minute forecast positions, plus hail, mesocyclone and TVS markers from the radar's storm algorithms
 - Loops, a point inspector and a distance tool
+- Home screen widget: the nearest radar around your location or a chosen place, at state, county or city scale, with the most pressing warning, watch or outlook there and the nearest tracked storm
 - Follow-me mode, north up or track up, and full screen
 - Android Auto: the radar map on your car's screen, with follow-me, a radar picker and a panel that folds away
 - The GitHub build updates itself from this page's releases
@@ -41,7 +42,7 @@ On a real car, Android Auto only lists apps whose install record names the Play 
 
 After that, Squall installs its own updates the same way, so it stays on the car screen. It switches Wireless debugging on only for the moment it needs it, and back off only while USB debugging is on (turning both off would stop other apps that use debugging). **Keep Squall paired** (on by default) turns off Android's 7-day limit on debugging pairings for the whole phone; without it you'd pair again every week. If an update was installed some other way, **Fix car access** in the same place puts it back. The connection is made with [libadb-android](https://github.com/MuntashirAkon/libadb-android) and only ever goes to your own phone.
 
-Data: NOAA NEXRAD, MRMS and GOES (via the NOAA Open Data program), National Weather Service, NOAA Storm Prediction Center, Deutscher Wetterdienst, Finnish Meteorological Institute, SMHI, Danish Meteorological Institute, Czech Hydrometeorological Institute, EUMETNET OPERA, Environment and Climate Change Canada, Natural Earth, US Census Bureau, OpenStreetMap contributors (tiles by OpenFreeMap).
+Data: NOAA NEXRAD, MRMS and GOES (via the NOAA Open Data program), National Weather Service, NOAA Storm Prediction Center, Deutscher Wetterdienst, Finnish Meteorological Institute, SMHI, Danish Meteorological Institute, Czech Hydrometeorological Institute, EUMETNET OPERA, Environment and Climate Change Canada, Natural Earth, US Census Bureau, OpenStreetMap contributors (tiles by OpenFreeMap), Open-Meteo geocoding (GeoNames).
 
 Not for navigation or life-safety decisions. Follow official NWS warnings.
 

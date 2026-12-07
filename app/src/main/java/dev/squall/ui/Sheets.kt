@@ -384,7 +384,8 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                     "Watches: NOAA/NWS watch, warning and advisory map service, every 2 minutes.\n" +
                     "Storm tracks, hail, mesocyclone and TVS: NEXRAD Level 3 storm products from the NWS (tgftp.nws.noaa.gov), every minute.\n" +
                     "Outlook and storm reports: NOAA Storm Prediction Center.\n" +
-                    "Map: OpenFreeMap © OpenMapTiles, data © OpenStreetMap contributors. Natural Earth and US Census boundaries.\n\n" +
+                    "Map: OpenFreeMap © OpenMapTiles, data © OpenStreetMap contributors. Natural Earth and US Census boundaries.\n" +
+                    "Widget place search: Open-Meteo geocoding (GeoNames).\n\n" +
                     "Not for navigation or life-safety decisions. Follow official NWS warnings.",
                 color = TextDim, fontSize = 11.5.sp, lineHeight = 16.sp,
             )

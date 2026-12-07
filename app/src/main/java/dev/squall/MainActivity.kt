@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
     private val askLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { startLocation() }
 
     private val locListener = LocationListener { onLocation(it) }
+    private var lastWidgetFix = 0L
 
     private val prefs by lazy { getSharedPreferences("squall", MODE_PRIVATE) }
 
@@ -44,13 +45,7 @@ class MainActivity : ComponentActivity() {
         Clock.init(this)
         Units.init(this)
         vm.onAlertWatch = { setAlertWatch(it) }
-        val appCtx = applicationContext
-        dev.squall.data.OdimFeed.siteLookup = { id -> dev.squall.map.BaseMap.load(appCtx).sites.firstOrNull { it.icao == id } }
-        dev.squall.data.OdimFeed.decodePng = { b ->
-            android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)?.let { bm ->
-                IntArray(bm.width * bm.height).also { bm.getPixels(it, 0, bm.width, 0, 0, bm.width, bm.height); bm.recycle() }
-            }
-        }
+        initFeeds(applicationContext)
         vm.onFollow = { startLocation() }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Color(0xFF0B0F14), surface = Color(0xFF10151C))) {
@@ -63,9 +58,38 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        takeFocus(intent)
         ensureLocation()
         Updater.checkInBackground(this)
         if (prefs.getBoolean(WarningService.PREF, false)) WarningService.start(this)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        takeFocus(intent)
+    }
+
+    /** The widget opens the app on its place. */
+    private fun takeFocus(i: android.content.Intent?) {
+        if (i == null || !i.hasExtra(EXTRA_LAT)) return
+        vm.focusRequest = i.getDoubleExtra(EXTRA_LAT, 0.0) to i.getDoubleExtra(EXTRA_LON, 0.0)
+        i.removeExtra(EXTRA_LAT)
+    }
+
+    companion object {
+        /** Hooks the radar feeds abroad need from Android; for any entry point (the app, the widget). */
+        fun initFeeds(appCtx: android.content.Context) {
+            dev.squall.data.OdimFeed.siteLookup = { id -> dev.squall.map.BaseMap.load(appCtx).sites.firstOrNull { it.icao == id } }
+            dev.squall.data.OdimFeed.decodePng = { b ->
+                android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)?.let { bm ->
+                    IntArray(bm.width * bm.height).also { bm.getPixels(it, 0, bm.width, 0, 0, bm.width, bm.height); bm.recycle() }
+                }
+            }
+        }
+
+        const val EXTRA_LAT = "dev.squall.LAT"
+        const val EXTRA_LON = "dev.squall.LON"
     }
 
     private fun granted(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
@@ -116,6 +140,10 @@ class MainActivity : ComponentActivity() {
         vm.noteCourse(l)
         vm.myLoc = l.latitude to l.longitude
         vm.onFix()
+        if (System.currentTimeMillis() - lastWidgetFix > 120_000) {
+            lastWidgetFix = System.currentTimeMillis()
+            dev.squall.widget.WidgetPlaces.noteFix(this, l.latitude to l.longitude)
+        }
     }
 
     override fun onResume() {

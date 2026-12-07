@@ -93,6 +93,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun updateAlertLoud(on: Boolean) { alertLoud = on; prefs.edit().putBoolean(WarningService.PREF_LOUD, on).apply() }
     var cam by mutableStateOf<Cam?>(null)
     var myLoc by mutableStateOf<Pair<Double, Double>?>(null)
+    /** A place to bring into view once the map is up (from the widget). */
+    var focusRequest by mutableStateOf<Pair<Double, Double>?>(null)
 
     /** The map keeps itself centred on [myLoc] while this is on. */
     var follow by mutableStateOf(false); private set
@@ -130,40 +132,23 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** Watches and outlook as filled shapes for the map, outlook first. */
     var areaShapes by mutableStateOf<List<AreaShape>>(emptyList()); private set
 
-    fun watchAt(lat: Double, lon: Double): MapArea? = System.currentTimeMillis().let { now ->
-        watches.lastOrNull { a -> (a.endsMs == 0L || a.endsMs > now) && evenOdd(a.rings, lat, lon) }
-    }
-    fun watchesAt(lat: Double, lon: Double): List<MapArea> = System.currentTimeMillis().let { now ->
-        watches.filter { a -> (a.endsMs == 0L || a.endsMs > now) && evenOdd(a.rings, lat, lon) }
-    }
-    fun outlookAt(lat: Double, lon: Double): MapArea? = outlook.lastOrNull { a -> evenOdd(a.rings, lat, lon) }
-    private fun evenOdd(rings: List<List<Pair<Double, Double>>>, lat: Double, lon: Double) = rings.count { inside(it, lat, lon) } % 2 == 1
+    fun watchAt(lat: Double, lon: Double): MapArea? = watchesAt(watches, lat, lon).lastOrNull()
+    fun watchesAt(lat: Double, lon: Double): List<MapArea> = watchesAt(watches, lat, lon)
+    fun outlookAt(lat: Double, lon: Double): MapArea? = outlookAt(outlook, lat, lon)
+    /** Warnings, watches and outlook at a point, most pressing first, for the layers shown. */
+    fun hazardsAt(lat: Double, lon: Double): List<Hazard> =
+        hazardsAt(alerts, watches.takeIf { layers.watches }, outlook.takeIf { layers.outlook }, lat, lon)
 
     private suspend fun setStorms(set: StormSet?) {
         storms = set
-        stormLines = withContext(Dispatchers.Default) {
-            val past = ArrayList<Float>(); val fcst = ArrayList<Float>()
-            fun seg(out: ArrayList<Float>, a: Pair<Double, Double>, b: Pair<Double, Double>) {
-                out += Merc.x(a.second).toFloat(); out += Merc.y(a.first).toFloat(); out += Merc.x(b.second).toFloat(); out += Merc.y(b.first).toFloat()
-            }
-            for (c in set?.cells.orEmpty()) {
-                if (c.forecast.isEmpty()) continue
-                var prev = c.pos
-                for (p in c.past) { seg(past, prev, p); prev = p }
-                prev = c.pos
-                for (p in c.forecast) { seg(fcst, prev, p); prev = p }
-            }
-            listOf(AlertShape(past.toFloatArray(), 0xFF8A949F.toInt()), AlertShape(fcst.toFloatArray(), 0xFFFFFFFF.toInt()))
-        }
+        stormLines = withContext(Dispatchers.Default) { stormLinesOf(set) }
     }
 
     private suspend fun rebuildAreas() {
         val o = if (layers.outlook) outlook else emptyList()
         val now = System.currentTimeMillis()
         val w = if (layers.watches) watches.filter { it.endsMs == 0L || it.endsMs > now } else emptyList()
-        areaShapes = withContext(Dispatchers.Default) {
-            o.map { areaShape(it, 0x2E, true) } + w.map { areaShape(it, 0x40, false) }
-        }
+        areaShapes = withContext(Dispatchers.Default) { areaShapesOf(o, w, now) }
     }
 
     /** The outline to pick out [rings] on the map while its sheet is open. */
@@ -175,20 +160,6 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             for (i in r.indices) { val j = (i + 1) % r.size; lines += xs[i]; lines += ys[i]; lines += xs[j]; lines += ys[j] }
         }
         Highlight(fans.toFloatArray(), lines.toFloatArray(), argb)
-    }
-
-    private fun areaShape(a: MapArea, alpha: Int, outline: Boolean): AreaShape {
-        val fans = ArrayList<Float>(); val lines = ArrayList<Float>()
-        var x0 = Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
-        for (r in a.rings) {
-            val xs = FloatArray(r.size) { Merc.x(r[it].second).toFloat() }; val ys = FloatArray(r.size) { Merc.y(r[it].first).toFloat() }
-            for (i in 1 until r.size - 1) { fans += xs[0]; fans += ys[0]; fans += xs[i]; fans += ys[i]; fans += xs[i + 1]; fans += ys[i + 1] }
-            if (outline) for (i in 1 until r.size) { lines += xs[i - 1]; lines += ys[i - 1]; lines += xs[i]; lines += ys[i] }
-            for (i in xs.indices) { x0 = minOf(x0, xs[i]); x1 = maxOf(x1, xs[i]); y0 = minOf(y0, ys[i]); y1 = maxOf(y1, ys[i]) }
-        }
-        val quad = floatArrayOf(x0, y0, x1, y0, x0, y1, x1, y0, x1, y1, x0, y1)
-        val fill = (alpha shl 24) or (a.fill and 0xFFFFFF)
-        return AreaShape(fans.toFloatArray(), quad, fill, lines.toFloatArray(), (0xD0 shl 24) or (a.stroke and 0xFFFFFF))
     }
 
     private var stormSite: String? = null
@@ -364,6 +335,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().remove("roads").remove("roadLevel").remove("buildings").remove("rail").remove("parks")
                 .putInt("layersVersion", 2).apply()
         }
+        return readLayers(prefs)
+    }
+
+    companion object {
+        /** The map layers as last saved, for drawing outside the app (the widget). */
+        fun readLayers(prefs: android.content.SharedPreferences): Layers {
         val d = Layers()
         return Layers(
             counties = prefs.getBoolean("counties", d.counties),
@@ -380,6 +357,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             watches = prefs.getBoolean("watches", d.watches), outlook = prefs.getBoolean("outlook", d.outlook),
             reports = prefs.getBoolean("reports", d.reports),
         )
+        }
     }
 
     // ---- Radar ----
@@ -845,31 +823,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun setAlerts(list: List<Alert>) {
         alerts = list
-        alertShapes = withContext(Dispatchers.Default) {
-            list.map { a ->
-                val pts = ArrayList<Float>()
-                for (r in a.rings) for (i in 1 until r.size) {
-                    pts += Merc.x(r[i - 1].second).toFloat(); pts += Merc.y(r[i - 1].first).toFloat()
-                    pts += Merc.x(r[i].second).toFloat(); pts += Merc.y(r[i].first).toFloat()
-                }
-                AlertShape(pts.toFloatArray(), a.argb)
-            }
-        }
+        alertShapes = withContext(Dispatchers.Default) { alertShapesOf(list) }
     }
 
-    fun alertAt(lat: Double, lon: Double): Alert? = alerts.lastOrNull { a -> a.rings.any { inside(it, lat, lon) } }
-    fun alertsAt(lat: Double, lon: Double): List<Alert> = alerts.filter { a -> a.rings.any { inside(it, lat, lon) } }
-
-    private fun inside(r: List<Pair<Double, Double>>, lat: Double, lon: Double): Boolean {
-        var c = false
-        var j = r.size - 1
-        for (i in r.indices) {
-            val (yi, xi) = r[i]; val (yj, xj) = r[j]
-            if ((yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) c = !c
-            j = i
-        }
-        return c
-    }
+    fun alertAt(lat: Double, lon: Double): Alert? = alertsAt(alerts, lat, lon).lastOrNull()
+    fun alertsAt(lat: Double, lon: Double): List<Alert> = alertsAt(alerts, lat, lon)
 
     private var pickNearest = false
 

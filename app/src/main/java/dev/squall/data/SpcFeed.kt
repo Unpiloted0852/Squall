@@ -41,6 +41,12 @@ class StormReport(
 object SpcFeed {
     private val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
 
+    /** The last watches and outlook read, for a second reader in the same process. */
+    @Volatile var lastWatches: List<MapArea>? = null; private set
+    @Volatile var lastOutlook: List<MapArea>? = null; private set
+    suspend fun currentWatches(): List<MapArea> = watches() ?: lastWatches ?: emptyList()
+    suspend fun currentOutlook(): List<MapArea> = outlook() ?: lastOutlook ?: emptyList()
+
     /** Active tornado and severe thunderstorm watches, one area per watch; null when unchanged since the last call. */
     suspend fun watches(): List<MapArea>? {
         val url = "https://mapservices.weather.noaa.gov/eventdriven/rest/services/WWA/watch_warn_adv/MapServer/1/query" +
@@ -49,7 +55,7 @@ object SpcFeed {
         val (body, changed) = Net.revalidate(url, mapOf("User-Agent" to AlertFeed.USER_AGENT))
         if (!changed) return null
         val json = JSONObject(String(body))
-        val feats = json.optJSONArray("features") ?: return emptyList()
+        val feats = json.optJSONArray("features") ?: return emptyList<MapArea>().also { lastWatches = it }
         // Each feature is one county or zone of a watch; gather them by watch.
         class W(val tornado: Boolean, val num: String) { val rings = ArrayList<List<LatLon2>>(); var ends = 0L; var url: String? = null }
         val by = LinkedHashMap<String, W>()
@@ -66,7 +72,7 @@ object SpcFeed {
         return by.values.filter { it.rings.isNotEmpty() }.map { w ->
             if (w.tornado) MapArea("Tornado Watch ${w.num}", 0xFFFFE135.toInt(), 0xFFFFE135.toInt(), w.rings, w.ends, w.url, 2)
             else MapArea("Severe Thunderstorm Watch ${w.num}", 0xFFDB7093.toInt(), 0xFFDB7093.toInt(), w.rings, w.ends, w.url, 1)
-        }.sortedBy { it.rank }
+        }.sortedBy { it.rank }.also { lastWatches = it }
     }
 
     /** The day 1 categorical convective outlook, lowest category first; null when unchanged since the last call. */
@@ -74,7 +80,7 @@ object SpcFeed {
         val (body, changed) = Net.revalidate("https://www.spc.noaa.gov/products/outlook/day1otlk_cat.nolyr.geojson")
         if (!changed) return null
         val json = JSONObject(String(body))
-        val feats = json.optJSONArray("features") ?: return emptyList()
+        val feats = json.optJSONArray("features") ?: return emptyList<MapArea>().also { lastOutlook = it }
         val out = ArrayList<MapArea>()
         for (i in 0 until feats.length()) {
             val f = feats.getJSONObject(i)
@@ -87,7 +93,7 @@ object SpcFeed {
                 r, time(p.optString("EXPIRE_ISO")), null, p.optInt("DN"),
             )
         }
-        return out.sortedBy { it.rank }
+        return out.sortedBy { it.rank }.also { lastOutlook = it }
     }
 
     /** Today's preliminary storm reports (the SPC day runs 12Z to 12Z), oldest first; null when unchanged since the last call. */

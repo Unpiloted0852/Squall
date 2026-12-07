@@ -275,6 +275,15 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             mv.setCamera(l.first, l.second, if (followCentred) null else maxOf(vm.cam?.zoom ?: 7.0, 7.0), true)
             followCentred = true
         }
+        // Opened from the widget: show its place on the radar nearest it, as the widget does.
+        LaunchedEffect(mv, vm.focusRequest, vm.base) {
+            val f = vm.focusRequest ?: return@LaunchedEffect
+            if (mv == null || vm.base == null) return@LaunchedEffect
+            vm.focusRequest = null
+            vm.setFollowing(false)
+            vm.nearestSite(f.first, f.second)?.let { if (it != vm.site || vm.composite) vm.selectSite(it) }
+            mv.setCamera(f.first, f.second, 7.6, true)
+        }
         LaunchedEffect(Unit) { snapshotFlow { vm.cam }.collect { c -> if (c != null) vm.saveCamera(c) } }
         // The composite unpacks the part of the mosaic around the view; follow the view once it settles.
         LaunchedEffect(vm.composite) {
@@ -646,7 +655,7 @@ private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset,
             "%.4f, %.4f%s".format(lat, lon, if (vm.layers.lightning) " · $lf flashes within ${dev.squall.Units.dist(10.0)} (15 min)" else ""),
             color = TextDim, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
         )
-        val hazards = hazardsAt(vm, lat, lon)
+        val hazards = vm.hazardsAt(lat, lon)
         if (hazards.isNotEmpty()) {
             Box(Modifier.padding(top = 6.dp, bottom = 3.dp).fillMaxWidth().height(1.dp).background(PanelLine))
             hazards.forEach { h -> HazardRow(h) { onHazard(h.ref) } }
@@ -688,31 +697,8 @@ private fun sameView(a: Cam, b: Cam): Boolean =
     kotlin.math.abs(a.zoom - b.zoom) < 0.02 && kotlin.math.abs(a.cx - b.cx) * a.scale < 6 && kotlin.math.abs(a.cy - b.cy) * a.scale < 6
 
 /** One warning, watch or outlook that covers the inspected point. */
-private class Hazard(val name: String, val color: Int, val detail: String?, val untilMs: Long, val rank: Int, val ref: Any)
-
-/** Warnings, then watches, then the outlook category, each most severe first. */
-private fun hazardsAt(vm: AppModel, lat: Double, lon: Double): List<Hazard> {
-    val out = ArrayList<Hazard>()
-    for (a in vm.alertsAt(lat, lon)) {
-        val r = when (a.event) {
-            "Tornado Warning" -> 100; "Extreme Wind Warning" -> 95; "Severe Thunderstorm Warning" -> 90
-            "Snow Squall Warning" -> 85; "Flash Flood Warning" -> 80; else -> 75
-        }
-        // A higher damage threat, or a tornado that has been observed, ranks above the plain warning.
-        val boost = (if (a.tags.any { it.contains("catastrophic") }) 8 else if (a.tags.any { it.contains("considerable") || it.contains("destructive") }) 4 else 0) +
-            (if (a.tags.any { it == "Tornado: observed" }) 2 else 0)
-        out += Hazard(a.event, a.argb, a.tags.take(2).joinToString(" · ").ifBlank { null }, a.expiresMs, r + boost, a)
-    }
-    if (vm.layers.watches) for (w in vm.watchesAt(lat, lon)) out += Hazard(w.name, w.fill, null, w.endsMs, 60 + w.rank, w)
-    if (vm.layers.outlook) vm.outlookAt(lat, lon)?.let { o ->
-        val level = when (o.rank) { 3 -> 1; 4 -> 2; 5 -> 3; 6 -> 4; 8 -> 5; else -> 0 }
-        out += Hazard(o.name, o.fill, if (level > 0) "$level/5" else null, o.endsMs, 10 + o.rank, o)
-    }
-    return out.sortedWith(compareByDescending<Hazard> { it.rank }.thenBy { it.untilMs })
-}
-
 @Composable
-private fun HazardRow(h: Hazard, onClick: () -> Unit) {
+private fun HazardRow(h: dev.squall.Hazard, onClick: () -> Unit) {
     // One line each: colour bar, name, detail (cut short if need be), end time.
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable(onClick = onClick).padding(vertical = 1.5.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(width = 3.dp, height = 13.dp).clip(RoundedCornerShape(1.5.dp)).background(Color(h.color or 0xFF000000.toInt())))

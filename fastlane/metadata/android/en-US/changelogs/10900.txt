@@ -1,0 +1,6 @@
+- Home screen widget: the nearest radar around your location or a chosen place, with warnings, watches, the SPC outlook and storm tracks
+- The widget shows the most pressing hazard at the place and the nearest tracked storm, and refreshes every 15 minutes, or every 5 while a warning or watch is in force
+- Choose state, county or city scale when adding the widget. Tap it to open Squall at that place
+- Faster loading of the US and European composites, and the last frames show straight away when you reopen the app
+- Tapping Update takes you straight to the download progress
+- The local radar chip sits at the top of the bottom panel
