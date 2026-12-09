@@ -306,6 +306,27 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         reloadRadar()
     }
 
+    /**
+     * The phone app and the car each have a model of their own; when either saves a layer change,
+     * the other picks it up here, so both maps show the same layers.
+     */
+    private val layerSync = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key in LAYER_KEYS) {
+            val now = readLayers(prefs)
+            if (now != layers) applyLayers(now)
+        }
+    }
+    init { prefs.registerOnSharedPreferenceChangeListener(layerSync) }
+    override fun onCleared() { prefs.unregisterOnSharedPreferenceChangeListener(layerSync) }
+
+    /** Takes on [l] without saving it, redoing whatever depends on what changed. */
+    private fun applyLayers(l: Layers) {
+        val old = layers
+        layers = l
+        if (old.lightningMinutes != l.lightningMinutes) { lightning.reset(); lightningAt = 0L; if (pollJobs.isNotEmpty()) restartPolling() }
+        if (old.watches != l.watches || old.outlook != l.outlook) viewModelScope.launch { rebuildAreas() }
+    }
+
     fun updateLayers(l: Layers) {
         val old = layers
         layers = l
@@ -339,6 +360,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        private val LAYER_KEYS = setOf(
+            "cities", "water", "parks", "urban", "airports", "rail", "buildings", "oled", "tdwr", "siteMode", "sites",
+            "lightning", "warnings", "rings", "counties", "stormTracks", "stormMarkers", "watches", "outlook", "reports",
+            "roadLevel", "roadOpacity", "opacity", "lwin",
+        )
+
         /** The map layers as last saved, for drawing outside the app (the widget). */
         fun readLayers(prefs: android.content.SharedPreferences): Layers {
         val d = Layers()

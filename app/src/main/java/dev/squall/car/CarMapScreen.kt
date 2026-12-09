@@ -140,7 +140,7 @@ class CarMapScreen(ctx: CarContext, private val session: SquallSession) : Screen
             var followCentred = false
             var lastNow = 0L
             while (isActive) {
-                val k = listOf(vm.current?.key, vm.frames.size, vm.layers, vm.flashBuf, vm.alertShapes, vm.site, Units.dist, vm.viewTimeMs, vm.liveAz, vm.myLoc)
+                val k = listOf(vm.current?.key, vm.frames.size, vm.layers, vm.flashBuf, vm.alertShapes, vm.site, Units.dist, vm.viewTimeMs, vm.liveAz, vm.myLoc, vm.areaShapes, vm.stormLines, vm.storms, vm.reports, vm.now / 60_000)
                 if (k != drawKey) { drawKey = k; m.update() }
                 // Lightning fades with age and new strikes start thunder fronts: redraw each second,
                 // as the phone does; the map keeps drawing smoothly while a front is expanding.

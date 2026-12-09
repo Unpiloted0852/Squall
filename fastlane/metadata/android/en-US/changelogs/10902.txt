@@ -1,0 +1,2 @@
+- Android Auto: the car's map follows the layers chosen on the phone, such as roads, water and parks, as soon as you change them
+- Android Auto: watches, the SPC outlook, storm tracks, storm markers and storm reports now show on the car's map

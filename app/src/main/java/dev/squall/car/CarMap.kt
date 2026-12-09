@@ -335,6 +335,8 @@ class CarMap(private val vm: AppModel, private val base: BaseMap) : SurfaceCallb
         renderer.flashes = vm.flashBuf
         renderer.flashTimeMs = vm.viewTimeMs
         renderer.alerts = vm.alertShapes
+        renderer.areas = vm.areaShapes
+        renderer.stormLines = if (vm.layers.stormTracks && vm.viewTimeMs == null) vm.stormLines else emptyList()
         renderer.ringCenter = vm.site?.let { it.lat to it.lon }
         renderer.ringStepKm = 50.0 / dev.squall.Units.dist.perKm
         renderer.rangeCircle = frame?.takeIf { vm.layers.siteMode > 0 && it.maxRangeKm > 0 }?.let { Triple(it.lat, it.lon, it.maxRangeKm.toDouble()) }
@@ -357,7 +359,12 @@ class CarMap(private val vm: AppModel, private val base: BaseMap) : SurfaceCallb
                 else -> ly.cities
             }
         }
-        renderer.marks = buildMarks(base, c, p, hits, vm.site, vm.myLoc, ly.cities, ly.siteMode, sweep, labels, ly.tdwr, ly.roadOpacity, hitPad = 18f)
+        // Storm markers and reports as on the phone; on the car they're for looking, not tapping.
+        val severe = dev.squall.ui.SevereMarks(
+            storms = vm.storms?.takeIf { vm.viewTimeMs == null }, tracks = ly.stormTracks, markers = ly.stormMarkers,
+            reports = if (ly.reports) vm.reports else emptyList(), untilMs = vm.viewTimeMs, nowMs = vm.now, hits = dev.squall.ui.StormHits(),
+        )
+        renderer.marks = buildMarks(base, c, p, hits, vm.site, vm.myLoc, ly.cities, ly.siteMode, sweep, labels, ly.tdwr, ly.roadOpacity, hitPad = 18f, severe = severe)
         requestRender()
     }
 }
