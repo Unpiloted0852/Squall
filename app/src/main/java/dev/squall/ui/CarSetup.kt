@@ -30,6 +30,15 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun CarAccessSection() {
     val ctx = LocalContext.current
+    if (dev.squall.BuildConfig.PLAY) {
+        // Android Auto trusts apps installed from Google Play, so there's nothing to set up.
+        Text(
+            "Squall Radar works in the car, with the radar map, follow mode and radar picker.",
+            color = TextDim, fontSize = 12.sp,
+        )
+        OpenAndroidAutoButton()
+        return
+    }
     if (!CarAccess.SUPPORTED) {
         Text(
             "Squall Radar works in the car, with the radar map, follow mode and radar picker. " +

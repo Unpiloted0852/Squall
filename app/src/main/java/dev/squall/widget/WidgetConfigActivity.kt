@@ -41,16 +41,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.squall.data.Net
 import dev.squall.ui.Accent
 import dev.squall.ui.Panel
 import dev.squall.ui.PanelLine
 import dev.squall.ui.TextDim
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.net.URLEncoder
 
 /** Chooses a widget's place: where you are, or a place found by name. */
 class WidgetConfigActivity : ComponentActivity() {
@@ -139,22 +134,6 @@ class WidgetConfigActivity : ComponentActivity() {
         return "${(Math.round(v / step) * step)} ${dev.squall.Units.dist.label}"
     }
 
-    private class Place(val name: String, val detail: String, val lat: Double, val lon: Double)
-
-    /** Places by name from Open-Meteo's geocoder (GeoNames data, no key). */
-    private suspend fun search(q: String): List<Place> = withContext(Dispatchers.IO) {
-        val url = "https://geocoding-api.open-meteo.com/v1/search?count=8&format=json&name=" + URLEncoder.encode(q, "UTF-8")
-        val arr = JSONObject(String(Net.bytes(url))).optJSONArray("results") ?: return@withContext emptyList()
-        (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            Place(
-                o.optString("name"),
-                listOf(o.optString("admin1"), o.optString("country")).filter { it.isNotBlank() && it != "null" }.joinToString(", "),
-                o.getDouble("latitude"), o.getDouble("longitude"),
-            )
-        }
-    }
-
     @Composable
     private fun Screen(mapCentre: Pair<Double, Double>?) {
         var query by remember { mutableStateOf("") }
@@ -171,7 +150,7 @@ class WidgetConfigActivity : ComponentActivity() {
             if (q.length < 2) { results = emptyList(); failed = false; return@LaunchedEffect }
             delay(350)
             searching = true
-            runCatching { search(q) }.onSuccess { results = it; failed = false }.onFailure { failed = true }
+            runCatching { PlaceSearch.search(this@WidgetConfigActivity, q) }.onSuccess { results = it; failed = false }.onFailure { failed = true }
             searching = false
         }
         Column(
@@ -206,7 +185,7 @@ class WidgetConfigActivity : ComponentActivity() {
             if (explainBackground) {
                 Card(
                     "Allow location all the time",
-                    "To follow you, the widget needs to read your location while Squall isn't open. On the next screen, choose \"Allow all the time\".",
+                    "Squall uses your location to keep this widget on where you are, even when the app is closed or not in use. On the next screen, choose \"Allow all the time\".",
                     false,
                 ) {
                     if (Build.VERSION.SDK_INT >= 29) askBackground.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) else finishHere()
@@ -259,7 +238,7 @@ class WidgetConfigActivity : ComponentActivity() {
                         }
                     }
                 }
-                Text("Place search by Open-Meteo (GeoNames)", color = TextDim.copy(alpha = 0.6f), fontSize = 11.sp)
+                Text("Place search by ${PlaceSearch.CREDIT}", color = TextDim.copy(alpha = 0.6f), fontSize = 11.sp)
             }
             val ready = here || picked != null
             if (!searchMode) androidx.compose.material3.Button(

@@ -385,7 +385,7 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                     "Storm tracks, hail, mesocyclone and TVS: NEXRAD Level 3 storm products from the NWS (tgftp.nws.noaa.gov), every minute.\n" +
                     "Outlook and storm reports: NOAA Storm Prediction Center.\n" +
                     "Map: OpenFreeMap © OpenMapTiles, data © OpenStreetMap contributors. Natural Earth and US Census boundaries.\n" +
-                    "Widget place search: Open-Meteo geocoding (GeoNames).\n\n" +
+                    "Widget place search: ${dev.squall.widget.PlaceSearch.CREDIT}.\n\n" +
                     "Not for navigation or life-safety decisions. Follow official NWS warnings.",
                 color = TextDim, fontSize = 11.5.sp, lineHeight = 16.sp,
             )
@@ -483,7 +483,9 @@ private fun AboutSection() {
                 Text("☕ Donate", color = Color(0xFF0B0F14))
             }
         }
-    } else {
+    } else if (dev.squall.BuildConfig.DONATE_URL.isNotEmpty()) {
+        // The Play build has no donate button: Play's payments policy doesn't allow leading users to
+        // another way of paying.
         Button(onClick = { uri.openUri(dev.squall.BuildConfig.DONATE_URL) }, colors = ButtonDefaults.buttonColors(containerColor = Accent)) {
             Text("☕ Donate", color = Color(0xFF0B0F14))
         }

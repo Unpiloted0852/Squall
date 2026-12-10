@@ -28,19 +28,38 @@ android {
         buildConfigField("String", "DONATE_URL", "\"https://ko-fi.com/unpiloted0852\"")
     }
 
-    // github: the build on GitHub Releases, which updates itself from there.
+    // github: the free build on GitHub Releases, which updates itself from there.
     // fdroid: no self-updater and no install permission; F-Droid handles updates.
+    // play: the paid Google Play build. Play handles updates, Android Auto trusts it without setup,
+    // it links to no outside payment page, and its widget place search uses the phone's own geocoder
+    // (Open-Meteo's free API is for non-commercial use only). Its own application ID lets it sit
+    // beside the GitHub build on the same phone.
     flavorDimensions += "store"
     productFlavors {
         create("github") {
             dimension = "store"
             isDefault = true
             buildConfigField("boolean", "UPDATES_ENABLED", "true")
+            buildConfigField("boolean", "PLAY", "false")
         }
         create("fdroid") {
             dimension = "store"
             buildConfigField("boolean", "UPDATES_ENABLED", "false")
+            buildConfigField("boolean", "PLAY", "false")
         }
+        create("play") {
+            dimension = "store"
+            applicationIdSuffix = ".play"
+            buildConfigField("boolean", "UPDATES_ENABLED", "false")
+            buildConfigField("boolean", "PLAY", "true")
+            buildConfigField("String", "DONATE_URL", "\"\"")
+        }
+    }
+
+    // The Open-Meteo widget place search is shared by the two free builds only.
+    sourceSets {
+        getByName("github").java.srcDir("src/openmeteo/java")
+        getByName("fdroid").java.srcDir("src/openmeteo/java")
     }
 
     // Release key lives outside the repo (see ~/.gradle/gradle.properties). Every release must be
