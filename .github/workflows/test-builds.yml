@@ -1,0 +1,29 @@
+# Builds test copies of the Play and GitHub versions on every push to the google-play branch, so
+# they can be downloaded from the run's page and installed on a phone. These are debug builds:
+# they install beside the real apps and never update themselves.
+name: Test builds
+on:
+  push:
+    branches: [google-play]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew --no-daemon assemblePlayDebug assembleGithubDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Squall-play-test
+          path: app/build/outputs/apk/play/debug/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Squall-github-test
+          path: app/build/outputs/apk/github/debug/*.apk
