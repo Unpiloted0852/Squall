@@ -15,8 +15,8 @@ Build the bundle with `./release-play.sh`, then upload `app/build/Squall-play-vX
 ## Steps only the account owner can do
 
 1. **Developer account:** create a personal developer account in Play Console, pay the registration fee, verify your identity and accept the Developer Distribution Agreement.
-2. **Payments profile:** set up the payments profile in Play Console, which is required for paid apps.
-3. **Impressum:** add an address and contact details that meet §5 DDG to the developer page, since you sell from Germany.
+2. **Payments profile:** set up the payments profile in Play Console, which is required for paid apps. A US-based seller submits IRS Form W-9 there.
+3. **Local rules:** if you live in Germany, the developer page also needs an Impressum under §5 DDG, whatever your citizenship.
 4. **App setup:** create the app as a paid app and turn on Play App Signing. Then fill in the store listing, Data safety, the background location and foreground service declarations, content rating, target audience and the privacy policy link, using the answers below.
 5. **Android Auto:** add Android Auto as a form factor under Advanced settings. Play reviews car apps against its car app quality guidelines.
 6. **Closed test:** new personal accounts need a closed test with at least 12 testers who stay opted in for 14 days in a row before production access is granted.

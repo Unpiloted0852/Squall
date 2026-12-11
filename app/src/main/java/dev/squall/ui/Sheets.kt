@@ -467,12 +467,18 @@ fun AlertSheet(a: Alert, onHeight: ((Int) -> Unit)? = null, side: androidx.compo
 @Composable
 private fun AndroidAutoSection() = CarAccessSection()
 
+private const val PRIVACY_POLICY_URL =
+    "https://github.com/Unpiloted0852/Squall/blob/google-play/docs/privacy-policy.md"
+
 @Composable
 private fun AboutSection() {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     var auto by remember { mutableStateOf(dev.squall.Updater.autoCheckEnabled(ctx)) }
     Text("Squall Radar v${dev.squall.BuildConfig.VERSION_NAME}", color = Color.White, fontSize = 15.sp)
+    TextButton(onClick = { uri.openUri(PRIVACY_POLICY_URL) }, contentPadding = PaddingValues(0.dp)) {
+        Text("Privacy policy", color = Accent, fontSize = 13.sp)
+    }
     if (dev.squall.BuildConfig.UPDATES_ENABLED) {
         Toggle("Check for updates automatically", null, auto) { auto = it; dev.squall.Updater.setAutoCheck(ctx, it) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
