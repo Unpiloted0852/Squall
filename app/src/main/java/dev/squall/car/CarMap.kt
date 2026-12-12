@@ -38,6 +38,8 @@ class CarMap(private val vm: AppModel, private val base: BaseMap) : SurfaceCallb
     private val main = Handler(Looper.getMainLooper())
 
     private var cx = 0.0; private var cy = 0.0; var zoom = 7.0; private set
+    /** The zoom last written to settings, so it's saved only when it changes. */
+    private var savedZoom = Double.NaN
     private var w = 0; private var h = 0; private var density = 1f
     /** Part of the screen not covered by the panel and buttons; the map's focus goes in its middle. */
     private var visible = Rect()
@@ -61,6 +63,8 @@ class CarMap(private val vm: AppModel, private val base: BaseMap) : SurfaceCallb
             saved != null -> { cx = Merc.x(saved.second); cy = Merc.y(saved.first); zoom = saved.third }
             else -> { cx = Merc.x(-97.0); cy = Merc.y(38.0); zoom = 4.0 }
         }
+        // Start at the zoom the last drive ended on.
+        vm.savedCarZoom()?.let { zoom = it.coerceIn(MapGLView.MIN_ZOOM, MapGLView.MAX_ZOOM); savedZoom = zoom }
     }
 
     // ---- EGL, all on the map thread ----
@@ -316,6 +320,7 @@ class CarMap(private val vm: AppModel, private val base: BaseMap) : SurfaceCallb
     }
 
     private fun publish() {
+        if (zoom != savedZoom) { savedZoom = zoom; vm.saveCarZoom(zoom) }
         cy = cy.coerceIn(0.05, 0.95)
         cx -= floor(cx)
         if (w == 0) return
