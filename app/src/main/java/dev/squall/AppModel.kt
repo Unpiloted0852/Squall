@@ -99,7 +99,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** The map keeps itself centred on [myLoc] while this is on. */
     var follow by mutableStateOf(false); private set
     var onFollow: ((Boolean) -> Unit)? = null
-    fun setFollowing(on: Boolean) { if (follow != on) { follow = on; if (!on) trackUp = false; onFollow?.invoke(on) } }
+    fun setFollowing(on: Boolean) {
+        if (follow == on) return
+        follow = on
+        if (on) { pickNearest = true; autoSite = site?.icao } else trackUp = false
+        onFollow?.invoke(on)
+    }
     /** While following: turn the map with the direction of travel instead of keeping north up. */
     var trackUp by mutableStateOf(false)
     /**
@@ -857,21 +862,39 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun alertsAt(lat: Double, lon: Double): List<Alert> = alertsAt(alerts, lat, lon)
 
     private var pickNearest = false
+    /**
+     * While following, the radar the app picked for you. As you travel it hands over to whichever is
+     * nearest; picking a radar by hand (any other) stops that until following is turned on again.
+     */
+    private var autoSite: String? = null
 
     /** The location button: switch to the radar nearest to where you are, now and again on the next fresh fix. */
     fun pickNearestRadar() {
         pickNearest = true
-        myLoc?.let { (la, lo) -> nearestSite(la, lo)?.let(::selectSite) }
+        myLoc?.let { (la, lo) -> nearestSite(la, lo)?.let { selectSite(it); autoSite = it.icao } }
     }
 
     /** Called with each location fix. */
     fun onFix() {
-        if (pickNearest) {
+        val loc = myLoc
+        if (pickNearest && loc != null) {
             pickNearest = false
-            myLoc?.let { (la, lo) -> nearestSite(la, lo)?.let(::selectSite) }
+            nearestSite(loc.first, loc.second)?.let { selectSite(it); autoSite = it.icao }
+        } else if (follow && !composite && loc != null && site != null && site?.icao == autoSite) {
+            // Hand over once another radar is clearly nearer, so it doesn't flip back and forth halfway between.
+            val cur = site!!
+            nearestSite(loc.first, loc.second)?.takeIf { it.icao != cur.icao }?.let { n ->
+                val dCur = Earth.distanceKm(loc.first, loc.second, cur.lat, cur.lon)
+                val dNew = Earth.distanceKm(loc.first, loc.second, n.lat, n.lon)
+                if (dNew + 20.0 < dCur) { selectSite(n); autoSite = n.icao }
+            }
         }
         updateNearest()
     }
+
+    /** The car screen's zoom, kept from one drive to the next. */
+    fun savedCarZoom(): Double? = if (prefs.contains("carZoom")) prefs.getFloat("carZoom", 7f).toDouble() else null
+    fun saveCarZoom(z: Double) { prefs.edit().putFloat("carZoom", z.toFloat()).apply() }
 
     /**
      * With the composite zoomed in past its own detail (cells a few dp across), the radar near
