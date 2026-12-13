@@ -1,0 +1,2 @@
+- Split view: show two products side by side, such as reflectivity and velocity, and drag the divider to show more of either
+- Each side has its own colour scale, and loops, tilt changes and the live sweep work on both

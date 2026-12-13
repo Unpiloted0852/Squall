@@ -285,6 +285,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
         if (p == product) return
         site?.let { if (!supports(it, p)) return }
+        // In split view, picking the right-hand product for the left swaps the two sides.
+        if (split && p == product2) { product2 = product; prefs.edit().putString("product2", product.short).apply() }
         product = p
         prefs.edit().putString("product", p.short).apply()
         reloadRadar()
@@ -312,8 +314,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         reloadRadar()
     }
 
+    /** Whether tilt applies to what is on screen (either side, in split view). */
+    val tiltable: Boolean get() = !composite && (product.tilted || (splitActive && splitProduct?.tilted == true))
+
     fun stepTilt(dir: Int) {
-        if (!product.tilted) return
+        if (!tiltable) return
         val i = Products.TILTS.indexOf(tilt) + dir
         val max = if (site?.tdwr == true) Products.TDWR_TILTS else Products.TILTS.size
         if (i in 0 until max) selectTilt(Products.TILTS[i])
@@ -419,6 +424,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
      * what changed while paused is fetched.
      */
     private fun reloadRadar(resume: Boolean = false) {
+        reloadSplit(resume)
         if (composite) return reloadComposite(resume)
         val s = site ?: return
         val p = product
@@ -593,6 +599,154 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- Split view ----
+
+    /** Split view: a second product on the right of a divider the user drags, over the same map. */
+    var split by mutableStateOf(prefs.getBoolean("split", false)); private set
+    /** The product chosen for the right-hand side; [splitProduct] is what the radar can show of it. */
+    var product2 by mutableStateOf(Products.byShort(prefs.getString("product2", null)) ?: Products.VEL); private set
+    /** Where the divider sits, as a fraction of the map's width from the left. */
+    var splitAt by mutableStateOf(SplitView.clamp(prefs.getFloat("splitAt", 0.5f))); private set
+    var frames2 by mutableStateOf<List<RadarFrame>>(emptyList()); private set
+    var live2 by mutableStateOf<RadarFrame?>(null); private set
+    var loading2 by mutableStateOf(false); private set
+    var error2 by mutableStateOf<String?>(null); private set
+    private var sweep2: LiveSweep? = null
+    private var sweep2Site = ""
+    private var splitJob: Job? = null
+    private var splitKey = ""
+
+    /** Split view applies to a single radar; the composite has only reflectivity. */
+    val splitActive: Boolean get() = split && !composite && site != null
+
+    /** The right-hand product: [product2] if the radar publishes it, else the nearest sensible other one. */
+    val splitProduct: Product?
+        get() {
+            val s = site ?: return null
+            return SplitView.productFor(product2, product) { supports(s, it) && (!s.tdwr || Products.tdwrSupports(it)) }
+        }
+
+    /** The right-hand frame to show beside [current]: the live sweep with live data, else the scan nearest in time. */
+    val current2: RadarFrame?
+        get() {
+            if (!splitActive) return null
+            val f2 = frames2
+            val t = viewTimeMs ?: return live2 ?: f2.lastOrNull()
+            val i = SplitView.matchIndex(f2.map { it.timeMs }, t)
+            return if (i >= 0) f2[i] else live2
+        }
+
+    fun showSplit(on: Boolean) {
+        if (on == split) return
+        split = on
+        prefs.edit().putBoolean("split", on).apply()
+        if (on && composite) { composite = false; prefs.edit().putBoolean("composite", false).apply(); reloadRadar(); return }
+        reloadRadar(resume = true)
+    }
+
+    fun selectProduct2(p: Product) {
+        val s = site
+        if (s != null && !supports(s, p)) return
+        // Picking the left-hand product for the right swaps the two sides.
+        if (p == product) {
+            val old = splitProduct ?: return
+            product2 = p; product = old
+            prefs.edit().putString("product", old.short).putString("product2", p.short).apply()
+            reloadRadar()
+            return
+        }
+        if (p == product2 && splitKey.isNotEmpty()) return
+        product2 = p
+        prefs.edit().putString("product2", p.short).apply()
+        reloadRadar(resume = true)
+    }
+
+    /** Moves the divider; [save] stores it (at the end of a drag rather than every step). */
+    fun moveSplit(f: Float, save: Boolean = false) {
+        splitAt = SplitView.clamp(f)
+        if (save) prefs.edit().putFloat("splitAt", splitAt).apply()
+    }
+
+    /**
+     * Loads the right-hand product's loop for the same radar and tilt, then keeps it current as
+     * [reloadRadar] does for the left; its live sweep shares the left's Level 2 stream.
+     */
+    private fun reloadSplit(resume: Boolean) {
+        splitJob?.cancel()
+        val s = site
+        val p = splitProduct
+        if (!splitActive || s == null || p == null) {
+            frames2 = emptyList(); live2 = null; sweep2 = null; splitKey = ""; loading2 = false
+            error2 = if (splitActive && s != null && p == null) "${s.icao} has only ${product.name.lowercase()}" else null
+            return
+        }
+        val intl = s.international
+        val ti = Products.TILTS.indexOf(tilt).coerceAtLeast(0)
+        val code = if (intl) "${p.short}$ti" else Products.l3Code(p, tilt, s.tdwr)
+        if (code == null) {
+            frames2 = emptyList(); live2 = null; sweep2 = null; splitKey = ""; loading2 = false
+            error2 = "No ${p.short} at this tilt"
+            return
+        }
+        val key = "${s.icao}/$code/$loopCount"
+        val reuse = resume && key == splitKey && frames2.isNotEmpty()
+        splitKey = key
+        if (!reuse) { frames2 = emptyList(); live2 = null; sweep2 = null }
+        val latestRefs: suspend (Int) -> List<FrameRef> =
+            if (intl) { n -> OdimFeed.latest(s, p, ti, n) } else { n -> RadarFeed.latest(s.id3, code, n) }
+        val sinceRefs: suspend (FrameRef?) -> List<FrameRef> =
+            if (intl) { a -> OdimFeed.since(s, p, ti, a) } else { a -> RadarFeed.since(s.id3, code, a) }
+        val loadRef: suspend (FrameRef) -> RadarFrame =
+            if (intl) { r -> OdimFeed.load(r, p) } else { r -> RadarFeed.load(r, p) }
+        splitJob = viewModelScope.launch {
+            try {
+                if (!reuse) {
+                    loading2 = true; error2 = null
+                    val refs = latestRefs(loopCount)
+                    if (refs.isEmpty()) { error2 = "No ${p.short} data at this tilt"; loading2 = false; return@launch }
+                    val newest = loadRef(refs.last())
+                    frames2 = listOf(newest)
+                    val gate = Semaphore(3)
+                    val older = refs.dropLast(1).map { r ->
+                        async { gate.withPermit { runCatching { loadRef(r) }.getOrNull() } }
+                    }.awaitAll().filterNotNull()
+                    frames2 = (older + newest).sortedBy { it.timeMs }
+                    loading2 = false
+                }
+                var last: FrameRef? = frames2.lastOrNull()?.let { FrameRef(it.key, it.timeMs) }
+                while (isActive) {
+                    delay(if (intl) OdimFeed.pollMs(s, ti) else if (liveJob?.isActive == true) 15_000 else 6_000)
+                    val fresh = runCatching { sinceRefs(last) }.getOrDefault(emptyList())
+                    for (r in fresh) {
+                        val f = runCatching { loadRef(r) }.getOrNull() ?: continue
+                        frames2 = (frames2 + f).sortedBy { it.timeMs }.takeLast(loopCount)
+                        last = r
+                        sweep2?.let { sw -> sw.seed(f); publishLive2(sw) }
+                        error2 = null
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error2 = "Couldn't load ${p.short} (${e.message?.take(60)})"
+                loading2 = false
+            }
+        }
+    }
+
+    /** The right-hand live sweep, made once that side has a scan to seed it from. */
+    private fun sweep2For(s: Site, p: Product): LiveSweep? {
+        val newest = frames2.lastOrNull()?.takeIf { it.product == p } ?: return null
+        sweep2?.takeIf { it.product == p && it.targetElev == newest.elevation && sweep2Site == s.icao }?.let { return it }
+        return LiveSweep(p, newest.elevation).also { n -> frames2.forEach(n::seed); sweep2 = n; sweep2Site = s.icao }
+    }
+
+    private fun publishLive2(sw: LiveSweep) {
+        if (sw !== sweep2 || sw.liveRadials == 0) return
+        val ref = frames2.lastOrNull() ?: return
+        live2 = sw.toFrame(ref.values, ref.folded, ref.palette)
+    }
+
     // ---- Live sweep (Level 2) ----
 
     var live by mutableStateOf<RadarFrame?>(null); private set
@@ -610,7 +764,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         liveMode = m
         prefs.edit().putInt("liveMode", m).apply()
         liveJob?.cancel()
-        if (m == 0 || !liveAllowed()) { live = null; liveAz = null }
+        if (m == 0 || !liveAllowed()) { live = null; liveAz = null; live2 = null }
         reloadRadar(resume = true)
     }
 
@@ -626,21 +780,38 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private fun startLive(s: Site, p: Product) {
         // TDWR Level 2 uses a different gate layout; its Level 3 already updates every minute.
         if (s.tdwr || s.international) return
-        val enc = Level2.encodingFor(p.kind) ?: return
         if (!liveAllowed()) return
-        val newest = frames.lastOrNull() ?: return
-        val sw = sweep?.takeIf { it.product == p && it.targetElev == newest.elevation && sweepSite == s.icao }
-            ?: LiveSweep(p, newest.elevation).also { n -> frames.forEach(n::seed) }
+        val enc = Level2.encodingFor(p.kind)
+        val newest = frames.lastOrNull()
+        val sw = if (enc == null || newest == null) null
+            else sweep?.takeIf { it.product == p && it.targetElev == newest.elevation && sweepSite == s.icao }
+                ?: LiveSweep(p, newest.elevation).also { n -> frames.forEach(n::seed) }
         sweep = sw; sweepSite = s.icao
+        // Split view's other product rides the same stream: each chunk is fetched once, decoded twice.
+        val p2 = if (splitActive) splitProduct else null
+        val enc2 = p2?.let { Level2.encodingFor(it.kind) }
+        if (sw == null && enc2 == null) return
+        val encs = listOfNotNull(enc.takeIf { sw != null }, enc2)
         liveJob?.cancel()
         liveJob = viewModelScope.launch {
             while (isActive) {
                 try {
-                    LiveRadarFeed.stream(s.icao, enc) { rad, newVol ->
-                        if (newVol) sw.newVolume()
+                    LiveRadarFeed.stream(s.icao, encs) { rads, newVol ->
                         // Never paint an old volume over current data.
                         val cutoff = System.currentTimeMillis() - 30 * 60_000L
-                        if (sw.add(rad.filter { it.timeMs >= cutoff })) publishLive(sw)
+                        var k = 0
+                        if (sw != null) {
+                            val rad = rads[k++]
+                            if (newVol) sw.newVolume()
+                            if (sw.add(rad.filter { it.timeMs >= cutoff })) publishLive(sw)
+                        }
+                        if (p2 != null && enc2 != null) {
+                            val rad = rads[k]
+                            sweep2For(s, p2)?.let { sw2 ->
+                                if (newVol) sw2.newVolume()
+                                if (sw2.add(rad.filter { it.timeMs >= cutoff })) publishLive2(sw2)
+                            }
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -742,7 +913,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** Stop all network activity in the background. */
     fun onPause() {
         pollJobs.forEach { it.cancel() }; pollJobs = emptyList()
-        radarJob?.cancel(); liveJob?.cancel()
+        radarJob?.cancel(); liveJob?.cancel(); splitJob?.cancel()
         stopLoop()
     }
 

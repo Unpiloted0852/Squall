@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.layout.onSizeChanged
@@ -92,6 +93,8 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
     var sheetPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current.density
     val frame = vm.current
+    /** Split view's right-hand frame; null when split view is off. */
+    val frame2 = vm.current2
 
     var mapView by remember { mutableStateOf<MapGLView?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
@@ -188,10 +191,16 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
 
         // Feed the renderer whenever its inputs change.
         val mv = mapView
-        LaunchedEffect(mv, frame, vm.frames, vm.layers, vm.flashBuf, vm.alertShapes, vm.site, dev.squall.Units.dist, vm.areaShapes, vm.stormLines, vm.viewTimeMs) {
+        // The divider follows the finger: hand each step straight to the renderer.
+        LaunchedEffect(mv) {
+            mv ?: return@LaunchedEffect
+            snapshotFlow { vm.splitAt }.collect { mv.renderer.splitAt = it; mv.requestRender() }
+        }
+        LaunchedEffect(mv, frame, frame2, vm.frames, vm.frames2, vm.layers, vm.flashBuf, vm.alertShapes, vm.site, dev.squall.Units.dist, vm.areaShapes, vm.stormLines, vm.viewTimeMs) {
             mv ?: return@LaunchedEffect
             mv.renderer.frame = frame
-            mv.renderer.keepKeys = vm.frames.map { it.key }.toSet()
+            mv.renderer.frame2 = frame2
+            mv.renderer.keepKeys = (vm.frames.map { it.key } + vm.frames2.map { it.key }).toSet()
             mv.renderer.layers = vm.layers
             mv.renderer.flashes = vm.flashBuf
             mv.renderer.flashTimeMs = vm.viewTimeMs
@@ -315,12 +324,14 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             val centre = Offset(cam.width / 2f, cam.height / 2f)
             // The crosshair is drawn on the screen; the points above are on the (unturned) layout.
             fun onScreen(p: Offset?) = p?.let { o -> mapView?.toScreen(o.x, o.y)?.let { Offset(it.first, it.second) } ?: o }
+            val probe = if (tool != Tool.NONE) centre else inspect
+            val probeFrame = probe?.let { frameAtScreen(frame, frame2, vm.splitAt, cam, onScreen(it)!!.x) } ?: frame
             MapOverlay(
-                base, cam, vm.site, vm.myLoc, ly.cities, ly.siteMode, onScreen(if (tool != Tool.NONE) centre else inspect), hits,
+                base, cam, vm.site, vm.myLoc, ly.cities, ly.siteMode, onScreen(probe), hits,
                 Modifier.fillMaxSize(), sweepLine, labels, ly.tdwr,
-                radarAt = vm.site?.takeIf { vm.product.kind == ProductKind.VEL && tool != Tool.MEASURE && (tool == Tool.INSPECT || inspect != null) }
+                radarAt = vm.site?.takeIf { probeFrame?.product?.kind == ProductKind.VEL && tool != Tool.MEASURE && (tool == Tool.INSPECT || inspect != null) }
                     ?.let { onScreen(Offset(cam.toScreenX(it.wx), cam.toScreenY(it.wy))) },
-                radarSpeed = (if (tool != Tool.NONE) centre else inspect)?.let { p -> frame?.let { velocityAt(it, cam, p) } },
+                radarSpeed = probe?.let { p -> probeFrame?.let { velocityAt(it, cam, p) } },
                 roadAlpha = ly.roadOpacity,
                 severe = severe,
             ) { m ->
@@ -328,11 +339,14 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             }
         }
 
+        // Split view's divider line, under the panels; its handle goes over them (below).
+        if (vm.splitActive && rootSize.width > 0) SplitLine(vm, rootSize.width)
+
         @Composable fun ToolCards() {
             val point = if (tool == Tool.INSPECT && cam != null) Offset(cam.width / 2f, cam.height / 2f) else inspect
             // Hidden while a warning or area sheet is open, so the framed area above the sheet stays clear.
             AnimatedVisibility(tool != Tool.MEASURE && point != null && cam != null && alertShown == null && areaShown == null, enter = fadeIn(), exit = fadeOut()) {
-                if (point != null && cam != null) InspectorCard(vm, frame, cam, point, onHazard = { h ->
+                if (point != null && cam != null) InspectorCard(vm, frameAtScreen(frame, frame2, vm.splitAt, cam, mapView?.toScreen(point.x, point.y)?.first ?: point.x), cam, point, onHazard = { h ->
                     when (h) { is Alert -> alertShown = h; is dev.squall.data.MapArea -> areaShown = h }
                 }) { inspect = null; tool = Tool.NONE }
             }
@@ -387,7 +401,14 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             // Right above the panels, at the top of the bottom stack.
             LocalRadarChip(vm, cam) { s -> vm.selectSite(s) }
             if (vm.displayFrames.size > 1) { Timeline(vm); Spacer(Modifier.height(6.dp)) }
-            Legend(vm.product, frame)
+            val p2 = vm.splitProduct
+            if (vm.splitActive && p2 != null) {
+                // One scale under each side of the divider.
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Legend(vm.product, frame, Modifier.weight(1f), title = vm.product.short)
+                    Legend(p2, frame2, Modifier.weight(1f), title = p2.short)
+                }
+            } else Legend(vm.product, frame)
             Spacer(Modifier.height(6.dp))
             Toolbar(vm, onSites = { sheet = Sheet.SITES }, onProducts = { sheet = Sheet.PRODUCTS }, onLayers = { sheet = Sheet.LAYERS }) {
                 vm.site?.let { vm.setFollowing(false); mapView?.setCamera(it.lat, it.lon, 6.3, true) }
@@ -413,6 +434,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                     val lightningHere = cam?.let { dev.squall.data.Glm.covers(it.lat, it.lon) } ?: true
                     if (lightningHere) LightningChip(vm) else if (vm.layers.lightning) NoLightningChip()
                     vm.error?.let { ErrorChip(it) { vm.refresh() } }
+                    if (vm.splitActive) vm.error2?.let { ErrorChip(it) { vm.refresh() } }
                 }
             }
             }
@@ -436,6 +458,9 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                 BottomPanels()
             }
         }
+
+        // Over the panels, so the handle can be reached wherever the line is (in landscape it can sit under the left-hand panels).
+        if (vm.splitActive && rootSize.width > 0) SplitHandle(vm, rootSize.width, frame, frame2, onPick = { sheet = Sheet.PRODUCTS })
 
         AnimatedVisibility(hint != null, Modifier.align(Alignment.Center), enter = fadeIn(), exit = fadeOut()) {
             Text(
@@ -496,7 +521,8 @@ private fun StatusBar(vm: AppModel, frame: RadarFrame?, onSite: () -> Unit, onPr
             Column(Modifier.weight(1f).clickable(onClick = onProduct).padding(start = 10.dp)) {
                 val tiltTxt = if (vm.product.tilted) frame?.let { " %.1f°".format(it.elevation) } ?: "" else ""
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (vm.composite) "Composite reflectivity" else vm.product.name + tiltTxt, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    val p2 = vm.splitProduct?.takeIf { vm.splitActive }
+                    Text(if (vm.composite) "Composite reflectivity" else if (p2 != null) "${vm.product.short} | ${p2.short}$tiltTxt" else vm.product.name + tiltTxt, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     // Clear-air scans are slow and revisit each tilt only every 7–10 minutes.
                     if (!vm.composite && frame != null && frame.vcp in CLEAR_AIR_VCPS) {
                         Spacer(Modifier.width(6.dp))
@@ -524,7 +550,7 @@ private fun StatusBar(vm: AppModel, frame: RadarFrame?, onSite: () -> Unit, onPr
                 Text("VCP\n${frame.vcp}", color = TextDim, fontSize = 10.sp, lineHeight = 11.sp, fontFamily = FontFamily.Monospace)
             }
         }
-        if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Accent, trackColor = Color.Transparent)
+        if (vm.loading || (vm.splitActive && vm.loading2)) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Accent, trackColor = Color.Transparent)
     }
 }
 
@@ -822,11 +848,12 @@ private fun Timeline(vm: AppModel) {
 }
 
 @Composable
-fun Legend(product: dev.squall.data.Product, frame: RadarFrame?) {
+fun Legend(product: dev.squall.data.Product, frame: RadarFrame?, modifier: Modifier = Modifier.fillMaxWidth(), title: String? = null) {
     Column(
-        Modifier.fillMaxWidth().blockMap().clip(RoundedCornerShape(10.dp)).background(Panel).border(1.dp, PanelLine, RoundedCornerShape(10.dp))
+        modifier.blockMap().clip(RoundedCornerShape(10.dp)).background(Panel).border(1.dp, PanelLine, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
+        if (title != null) Text(title, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(bottom = 2.dp))
         if (product.kind == ProductKind.HC) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 Products.hcClasses.entries.filter { it.key in 10..120 }.chunked(6).forEach { group ->
@@ -858,7 +885,9 @@ fun Legend(product: dev.squall.data.Product, frame: RadarFrame?) {
         }
         Box(Modifier.fillMaxWidth().height(16.dp)) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                for ((t, tl) in dev.squall.Units.legendTicks(product)) {
+                // Half-width scales (split view) label every other tick (every third of an odd count, keeping velocity's zero) so the numbers don't run together.
+                val ticks = dev.squall.Units.legendTicks(product).let { all -> if (title != null && all.size > 4) all.filterIndexed { i, _ -> i % (if (all.size % 2 == 1) 3 else 2) == 0 } else all }
+                for ((t, tl) in ticks) {
                     val frac = (t - lo) / (hi - lo)
                     val label = if (product.kind == ProductKind.CC) "%.2f".format(t) else tl
                     Text(
@@ -881,15 +910,19 @@ private fun Toolbar(vm: AppModel, onSites: () -> Unit, onProducts: () -> Unit, o
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ToolItem(Icons.Default.CellTower, "Radars", onClick = onSites, onLong = onRecenter)
-        ToolItem(Icons.Default.Radar, if (vm.composite) "COMP" else vm.product.short, accent = true, onClick = onProducts)
+        ToolItem(
+            Icons.Default.Radar,
+            if (vm.composite) "COMP" else vm.splitProduct?.takeIf { vm.splitActive }?.let { "${vm.product.short}|${it.short}" } ?: vm.product.short,
+            accent = true, onClick = onProducts,
+        )
         // Tilt stepper.
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val enabled = vm.product.tilted && !vm.composite
+            val enabled = vm.tiltable
             IconButton(onClick = { vm.stepTilt(-1) }, enabled = enabled, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Default.KeyboardArrowDown, "Lower tilt", tint = if (enabled) Color.White else Color(0x44FFFFFF))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                val f = vm.current
+                val f = vm.current?.takeIf { vm.product.tilted } ?: vm.current2
                 Text(
                     if (!enabled) "—" else f?.let { "%.1f°".format(it.elevation) } ?: vm.tilt,
                     color = Color.White, fontSize = 13.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold,
@@ -925,4 +958,80 @@ private fun ToolItem(icon: ImageVector, label: String, accent: Boolean = false, 
 /** Keeps touches on a panel from falling through to the map underneath. */
 fun Modifier.blockMap(): Modifier = pointerInput(Unit) {
     awaitPointerEventScope { while (true) awaitPointerEvent() }
+}
+
+// ---------------------------------------------------------------- split view
+
+/** In split view, the frame under screen x: right of the divider shows [right], left of it [left]. */
+private fun frameAtScreen(left: RadarFrame?, right: RadarFrame?, splitAt: Float, cam: Cam, sx: Float): RadarFrame? =
+    if (right != null && sx > splitAt * cam.width) right else left
+
+/** Drags split view's divider sideways; the place is saved when the finger lifts. */
+private fun Modifier.dragsSplit(vm: AppModel, widthPx: Int): Modifier = pointerInput(widthPx) {
+    detectHorizontalDragGestures(
+        onDragEnd = { vm.moveSplit(vm.splitAt, save = true) },
+        onDragCancel = { vm.moveSplit(vm.splitAt, save = true) },
+    ) { change, dx ->
+        change.consume()
+        vm.moveSplit(vm.splitAt + dx / widthPx)
+    }
+}
+
+/**
+ * The line between split view's two products, drawn under the panels. A narrow strip along it takes
+ * drags (anywhere the panels leave it uncovered); the rest of the map pans as usual.
+ */
+@Composable
+private fun SplitLine(vm: AppModel, widthPx: Int) {
+    val x = vm.splitAt * widthPx
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.offset { androidx.compose.ui.unit.IntOffset((x - 1.dp.toPx()).toInt(), 0) }
+                .width(2.dp).fillMaxHeight().background(Color(0xD9FFFFFF))
+        )
+        Box(
+            Modifier.offset { androidx.compose.ui.unit.IntOffset((x - 14.dp.toPx()).toInt(), 0) }
+                .width(28.dp).fillMaxHeight().dragsSplit(vm, widthPx)
+        )
+    }
+}
+
+/**
+ * The divider's handle, mid-height on the line, with each side's product (and tilt) named beside it;
+ * tapping a name opens the product picker.
+ */
+@Composable
+private fun SplitHandle(vm: AppModel, widthPx: Int, left: RadarFrame?, right: RadarFrame?, onPick: () -> Unit) {
+    val x = vm.splitAt * widthPx
+    val p2 = vm.splitProduct ?: return
+    var leftW by remember { mutableIntStateOf(0) }
+    fun tag(p: dev.squall.data.Product, f: RadarFrame?, loading: Boolean): String {
+        val elev = if (p.tilted) f?.let { " %.1f°".format(it.elevation) } ?: "" else ""
+        return p.short + elev + if (f == null && loading) " …" else ""
+    }
+    Box(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.align(Alignment.CenterStart).offset { androidx.compose.ui.unit.IntOffset((x - 22.dp.toPx()).toInt(), 0) }
+                .size(44.dp).dragsSplit(vm, widthPx).padding(4.dp)
+                .clip(CircleShape).background(Panel).border(1.5.dp, Color(0xD9FFFFFF), CircleShape),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.ChevronLeft, "Drag to move the divider", tint = Color.White, modifier = Modifier.size(16.dp))
+            Icon(Icons.Default.ChevronRight, null, tint = Color.White, modifier = Modifier.size(16.dp))
+        }
+        @Composable fun Name(text: String, mod: Modifier) = Text(
+            text, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false,
+            modifier = mod.clip(RoundedCornerShape(6.dp)).background(Panel).border(1.dp, PanelLine, RoundedCornerShape(6.dp))
+                .clickable(onClick = onPick).padding(horizontal = 6.dp, vertical = 3.dp),
+        )
+        Name(
+            tag(vm.product, left, vm.loading),
+            Modifier.align(Alignment.CenterStart).onSizeChanged { leftW = it.width }
+                .offset { androidx.compose.ui.unit.IntOffset((x - 26.dp.toPx() - leftW).toInt(), 0) },
+        )
+        Name(
+            tag(p2, right, vm.loading2),
+            Modifier.align(Alignment.CenterStart).offset { androidx.compose.ui.unit.IntOffset((x + 26.dp.toPx()).toInt(), 0) },
+        )
+    }
 }
