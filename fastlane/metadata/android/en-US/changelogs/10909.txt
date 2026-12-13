@@ -1,0 +1,2 @@
+- Meteosat lightning over Europe and Africa now shows with every lightning window, not just 15 and 30 minutes
+- European warnings now show for every country on the map, not only those near its centre

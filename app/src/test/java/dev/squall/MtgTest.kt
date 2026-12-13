@@ -39,6 +39,20 @@ class MtgTest {
         Mtg.flashes(px, 40, 0, start, start + 1000).forEach { assertTrue(it.timeMs <= start + 1000) }
     }
 
+    @Test fun lateMapsCountFromWhenTheyArrived() {
+        val m = Mtg.STEP_MS
+        val lag = 11 * 60_000L
+        // A window that ended 11 minutes ago came out just now; one still to come is capped at now.
+        assertEquals(20 * m + m + lag, Mtg.publishedMs(20 * m, lag, 30 * m))
+        assertEquals(25 * m, Mtg.publishedMs(24 * m, lag, 25 * m))
+        val px = IntArray(Mtg.PX * Mtg.PX).also { it[0] = -1 }
+        val f = Mtg.flashes(px, 40, 0, 20 * m, 30 * m, shownMs = 23 * m).single()
+        assertEquals(23 * m, f.showMs)
+        assertEquals(23 * m, f.seenMs)
+        // A GOES flash is seen when it happened.
+        assertEquals(5L, dev.squall.data.Flash(0f, 0f, 5L).seenMs)
+    }
+
     @Test fun windowsCoverTheRequestedSpan() {
         val m = Mtg.STEP_MS
         assertEquals(listOf(10 * m, 11 * m, 12 * m), Mtg.steps(10 * m + 1, 12 * m))

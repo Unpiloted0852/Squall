@@ -62,7 +62,7 @@ object Mtg {
      * spread over the window the same way, so thunder fronts don't all start together, and are
      * never later than [nowMs].
      */
-    fun flashes(argb: IntArray, south: Int, west: Int, startMs: Long, nowMs: Long): List<Flash> {
+    fun flashes(argb: IntArray, south: Int, west: Int, startMs: Long, nowMs: Long, shownMs: Long = 0L): List<Flash> {
         val out = ArrayList<Flash>()
         val deg = TILE.toDouble() / PX
         val lit = IntArray(BLOCK * BLOCK)
@@ -77,10 +77,16 @@ object Mtg {
             val lat = south + TILE - (cell / PX + 0.5) * deg
             val lon = west + (cell % PX + 0.5) * deg
             if (Glm.covers(lat, lon)) continue
-            out += Flash(lat.toFloat(), lon.toFloat(), minOf(startMs + h % STEP_MS, nowMs))
+            out += Flash(lat.toFloat(), lon.toFloat(), minOf(startMs + h % STEP_MS, nowMs)).also { it.showMs = shownMs }
         }
         return out
     }
+
+    /**
+     * When the window starting at [startMs] came out: its end plus the server's current delay
+     * [lagMs] (how long after a window ends its map appears), but not after [nowMs].
+     */
+    fun publishedMs(startMs: Long, lagMs: Long, nowMs: Long): Long = minOf(startMs + STEP_MS + lagMs, nowMs)
 
     /** Window start times (newest last) from [sinceMs] up to [latestMs]. */
     fun steps(sinceMs: Long, latestMs: Long): List<Long> {
@@ -108,6 +114,8 @@ object Mtg {
         private val gate = Semaphore(4)
         private var latest = 0L
         private var checkedAt = 0L
+        /** How long after a window ends its map appears, measured at each check of the newest window. */
+        @Volatile var lag = 15 * 60_000L
 
         /** Flashes in the window, from the tiles around [points]. */
         suspend fun poll(windowMs: Long, points: List<Pair<Double, Double>>): List<Flash> = coroutineScope {
@@ -115,10 +123,11 @@ object Mtg {
             val want = tilesAround(points)
             if (want.isEmpty()) return@coroutineScope emptyList()
             if (now - checkedAt > 60_000 || latest == 0L) {
-                Net.text(CAPS).let(::latestFrom)?.let { latest = it }
+                Net.text(CAPS).let(::latestFrom)?.let { latest = it; lag = (now - (it + STEP_MS)).coerceIn(0L, 40 * 60_000L) }
                 checkedAt = now
             }
-            val since = now - windowMs
+            // The window counts from when each map came out, so reach back by the delay too.
+            val since = now - windowMs - lag
             val keys = steps(since, latest).flatMap { t -> want.map { Triple(it.first, it.second, t) } }
             synchronized(tiles) { tiles.keys.removeAll { k -> k.substringAfterLast('|').toLong() + STEP_MS < since } }
             keys.filter { (s, w, t) -> synchronized(tiles) { "$s|$w|$t" !in tiles } }.map { (s, w, t) ->
@@ -131,7 +140,7 @@ object Mtg {
                                 val px = IntArray(PX * PX)
                                 if (bmp.width == PX && bmp.height == PX) bmp.getPixels(px, 0, PX, 0, 0, PX, PX)
                                 bmp.recycle()
-                                flashes(px, s, w, t, now)
+                                flashes(px, s, w, t, now, publishedMs(t, lag, now))
                             }
                             synchronized(tiles) { tiles["$s|$w|$t"] = list }
                         }
@@ -139,7 +148,7 @@ object Mtg {
                 }
             }.awaitAll()
             synchronized(tiles) {
-                keys.flatMap { (s, w, t) -> tiles["$s|$w|$t"].orEmpty() }.filter { it.timeMs >= since }
+                keys.flatMap { (s, w, t) -> tiles["$s|$w|$t"].orEmpty() }.filter { it.seenMs >= now - windowMs }
             }
         }
 

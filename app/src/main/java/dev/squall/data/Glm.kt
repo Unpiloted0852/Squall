@@ -4,8 +4,15 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.Inflater
 
-/** A lightning flash from the GOES Geostationary Lightning Mapper. [showMs] is when it pops in on screen (0 = already shown). */
-class Flash(val lat: Float, val lon: Float, val timeMs: Long) { @Volatile var showMs = 0L }
+/**
+ * A lightning flash. [showMs] is when it reached us, when that's well after the flash (Meteosat's
+ * maps come out about 15 minutes late); 0 for GOES, whose flashes arrive within seconds. Markers
+ * stay up for the lightning window counted from [seenMs], so late data still shows.
+ */
+class Flash(val lat: Float, val lon: Float, val timeMs: Long) {
+    @Volatile var showMs = 0L
+    val seenMs get() = maxOf(timeMs, showMs)
+}
 
 /**
  * Reads the few variables we need out of a GLM L2 LCFA file (NetCDF-4 / HDF5).

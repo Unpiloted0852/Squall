@@ -1127,13 +1127,15 @@ void main(){
   gl_Position=vec4(p.x/u_half.x,-p.y/u_half.y,0.0,1.0);
   float age=u_now-a_t;
   float shown=u_now-a_show;
-  v_age=clamp(age/u_window,0.0,1.0);
+  // Live, late data (Meteosat) stays for the window counted from when it arrived.
+  float vis=u_scrub>0.5 ? age : min(age,shown);
+  v_age=clamp(vis/u_window,0.0,1.0);
   // Recent strikes (under a minute old) are drawn a little larger and brighter.
   v_fresh=clamp(1.0-age/60.0,0.0,1.0);
   gl_PointSize=u_size*(1.0+0.5*v_fresh);
   // Live: a strike appears once its file has arrived. At a past frame: strikes up to that time.
   bool hide = u_scrub>0.5 ? (age<0.0) : (shown<0.0||age<-30.0);
-  if(hide||age>u_window) gl_Position=vec4(9.0,9.0,9.0,1.0);
+  if(hide||vis>u_window) gl_Position=vec4(9.0,9.0,9.0,1.0);
 }"""
 
         const val THUNDER_VS = """#version 300 es

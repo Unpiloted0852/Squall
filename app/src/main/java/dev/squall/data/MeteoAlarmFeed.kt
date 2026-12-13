@@ -89,12 +89,29 @@ object MeteoAlarmFeed {
 
     fun near(lat: Double, lon: Double) = countriesNear(listOf(lat to lon), 1).isNotEmpty()
 
+    /**
+     * Countries to fetch: every one the visible map ([view]: south, north, west, east) touches,
+     * nearest the centre first, plus those near [points] (the phone, the radar). Capped at [max]
+     * so a map of all Europe doesn't fetch every feed.
+     */
+    fun countriesFor(view: DoubleArray?, points: List<Pair<Double, Double>>, max: Int = 10): List<Country> {
+        val out = LinkedHashSet<Country>()
+        if (view != null) {
+            val (s, n, w, e) = view.toList()
+            val cLat = (s + n) / 2; val cLon = (w + e) / 2
+            countries.filter { c -> c.la1 >= s && c.la0 <= n && c.lo1 >= w && c.lo0 <= e }
+                .sortedBy { it.distance(cLat, cLon) }.take(max).forEach { out += it }
+        }
+        out += countriesNear(points)
+        return out.toList()
+    }
+
     private class Cached(val alerts: List<Alert>, val at: Long)
     private val cache = ConcurrentHashMap<String, Cached>()
 
-    /** Warnings in force for the countries near these points; a country whose list is over 10 minutes old is left out. */
-    suspend fun current(ctx: Context, points: List<Pair<Double, Double>>, now: Long = System.currentTimeMillis()): List<Alert> {
-        val want = countriesNear(points)
+    /** Warnings in force for the countries on the map or near these points; a country whose list is over 10 minutes old is left out. */
+    suspend fun current(ctx: Context, points: List<Pair<Double, Double>>, now: Long = System.currentTimeMillis(), view: DoubleArray? = null): List<Alert> {
+        val want = countriesFor(view, points)
         if (want.isEmpty()) return emptyList()
         coroutineScope { want.map { c -> async { runCatching { refresh(ctx, c) } } }.awaitAll() }
         val t = System.currentTimeMillis()

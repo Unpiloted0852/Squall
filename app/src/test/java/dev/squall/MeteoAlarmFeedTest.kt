@@ -72,6 +72,19 @@ class MeteoAlarmFeedTest {
         assertEquals("KNMI Royal Netherlands Meteorological Institute", d.sender)
     }
 
+    @Test fun everyCountryOnTheMap() {
+        // A view of the Black Sea coast: Romania, Bulgaria, Moldova and Ukraine are all on screen,
+        // even with the centre out at sea, far from Romania.
+        val slugs = MeteoAlarmFeed.countriesFor(doubleArrayOf(41.0, 48.0, 25.0, 36.0), emptyList()).map { it.slug }
+        assertTrue(slugs.containsAll(listOf("romania", "bulgaria", "moldova", "ukraine")))
+        assertTrue("cyprus" !in slugs)
+        // Cyprus from the phone's position alone, with no map.
+        assertEquals(listOf("cyprus"), MeteoAlarmFeed.countriesFor(null, listOf(35.0 to 33.4)).map { it.slug })
+        // All of Europe on screen: capped, nearest the centre first.
+        val all = MeteoAlarmFeed.countriesFor(doubleArrayOf(30.0, 72.0, -25.0, 45.0), emptyList())
+        assertEquals(10, all.size)
+    }
+
     @Test fun countriesNearAPoint() {
         assertEquals("netherlands", MeteoAlarmFeed.countriesNear(listOf(52.37 to 4.9)).first().slug)
         assertTrue(MeteoAlarmFeed.countriesNear(listOf(39.0 to -95.0)).isEmpty())

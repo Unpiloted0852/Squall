@@ -956,9 +956,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch {
                 while (isActive) {
                     val pts = if (layers.warnings) wantedPoints() else emptyList()
-                    val list = if (pts.isEmpty()) emptyList() else runCatching { MeteoAlarmFeed.current(getApplication<Application>(), pts) }.onFailure { android.util.Log.w("Squall", "MeteoAlarm: $it") }.getOrDefault(emptyList())
+                    val view = if (layers.warnings) viewBox() else null
+                    val list = if (pts.isEmpty()) emptyList() else runCatching { MeteoAlarmFeed.current(getApplication<Application>(), pts, view = view) }.onFailure { android.util.Log.w("Squall", "MeteoAlarm: $it") }.getOrDefault(emptyList())
                     if (list.map { it.id to it.sentMs } != maAlerts.map { it.id to it.sentMs }) { maAlerts = list; setAlerts() }
-                    delay(30_000)
+                    // Each country is fetched at most every 2 minutes, so a quick look-round costs
+                    // nothing: this just picks up countries the map has moved onto.
+                    delay(5_000)
                 }
             },
             viewModelScope.launch {
@@ -1047,7 +1050,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         var best: Flash? = null; var bestD = Double.MAX_VALUE; var n5 = 0
         val cut = nowMs - layers.lightningMinutes * 60_000L
         for (f in flashes) {
-            if (f.timeMs < cut) continue
+            if (f.seenMs < cut) continue
             if (kotlin.math.abs(f.lat - loc.first) > 1.5 || kotlin.math.abs(f.lon - loc.second) > 2.0) continue
             val d = Earth.distanceKm(loc.first, loc.second, f.lat.toDouble(), f.lon.toDouble())
             if (d < 80 && nowMs - f.timeMs < 5 * 60_000) n5++
@@ -1063,6 +1066,17 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private var maAlerts: List<Alert> = emptyList()
 
     /** Where warnings matter now: the map's centre, the phone and the selected radar. */
+    /** The visible map as south, north, west, east (degrees), slightly enlarged; null without a map. */
+    private fun viewBox(): DoubleArray? {
+        val c = cam ?: return null
+        if (c.width <= 0 || c.height <= 0) return null
+        val mx = c.width * 0.1f; val my = c.height * 0.1f
+        val n = Merc.lat(c.toWorldY(-my)); val s = Merc.lat(c.toWorldY(c.height + my))
+        var w = Merc.lon(c.toWorldX(-mx)); var e = Merc.lon(c.toWorldX(c.width + mx))
+        if (e <= w || c.width / c.scale >= 1.0) { w = -180.0; e = 180.0 } // across the date line, or the whole world
+        return doubleArrayOf(s, n, w, e)
+    }
+
     private fun wantedPoints(): List<Pair<Double, Double>> =
         listOfNotNull(cam?.let { it.lat to it.lon }, myLoc, site?.let { it.lat to it.lon })
 
