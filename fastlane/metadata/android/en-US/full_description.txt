@@ -5,7 +5,7 @@
 <li>Reflectivity, velocity, dual-pol, VIL and echo tops at every tilt</li>
 <li>Canadian radars, and European radars from more than 20 countries, including Germany, France, the Netherlands, Spain, Poland and the Nordic countries</li>
 <li>Composite of all radars in one map, picked by where you look: the US, Alaska, Hawaii, the Caribbean, Guam and Europe</li>
-<li>Live lightning from the GOES Geostationary Lightning Mapper, with real-time thunder fronts, and Meteosat lightning over Europe, Africa and the Middle East</li>
+<li>Live lightning from the GOES Geostationary Lightning Mapper, with real-time thunder fronts, live lightning over Northern Europe from the Finnish Meteorological Institute, and Meteosat lightning over the rest of Europe, Africa and the Middle East</li>
 <li>NWS warning polygons, with optional alerts for warnings at your location</li>
 <li>Tornado and severe thunderstorm watches, the SPC day 1 outlook and today's storm reports</li>
 <li>Storm tracks with 15-minute forecast positions, plus hail, mesocyclone and TVS markers from the radar's storm algorithms</li>

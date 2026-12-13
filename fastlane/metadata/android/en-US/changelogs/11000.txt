@@ -1,0 +1,3 @@
+- Live lightning strikes over Northern Europe from the Finnish Meteorological Institute
+- Faint lines show where no radar reaches, so an empty map there isn't mistaken for clear weather (Layers > Radar coverage)
+- Lightning and European warnings load for the area around the map, ready before you pan there

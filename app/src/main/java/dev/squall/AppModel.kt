@@ -40,6 +40,7 @@ import dev.squall.gl.Layers
 import dev.squall.map.BaseMap
 import dev.squall.map.Cam
 import dev.squall.map.Earth
+import dev.squall.map.Prefetch
 import dev.squall.map.Merc
 import dev.squall.map.Site
 import kotlinx.coroutines.CancellationException
@@ -360,7 +361,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         b("cities", old.cities, l.cities); b("water", old.water, l.water); b("parks", old.parks, l.parks)
         b("urban", old.urban, l.urban); b("airports", old.airports, l.airports); b("rail", old.rail, l.rail)
         b("buildings", old.buildings, l.buildings); b("oled", old.oled, l.oled); b("tdwr", old.tdwr, l.tdwr)
-        if (old.siteMode != l.siteMode) e.putInt("siteMode", l.siteMode); b("lightning", old.lightning, l.lightning); b("warnings", old.warnings, l.warnings)
+        if (old.siteMode != l.siteMode) e.putInt("siteMode", l.siteMode); b("lightning", old.lightning, l.lightning); b("warnings", old.warnings, l.warnings); b("coverage", old.coverage, l.coverage)
         b("rings", old.rings, l.rings); b("counties", old.counties, l.counties)
         b("stormTracks", old.stormTracks, l.stormTracks); b("stormMarkers", old.stormMarkers, l.stormMarkers)
         b("watches", old.watches, l.watches); b("outlook", old.outlook, l.outlook); b("reports", old.reports, l.reports)
@@ -386,7 +387,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     companion object {
         private val LAYER_KEYS = setOf(
             "cities", "water", "parks", "urban", "airports", "rail", "buildings", "oled", "tdwr", "siteMode", "sites",
-            "lightning", "warnings", "rings", "counties", "stormTracks", "stormMarkers", "watches", "outlook", "reports",
+            "lightning", "warnings", "rings", "coverage", "counties", "stormTracks", "stormMarkers", "watches", "outlook", "reports",
             "roadLevel", "roadOpacity", "opacity", "lwin",
         )
 
@@ -402,7 +403,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             oled = prefs.getBoolean("oled", d.oled), tdwr = prefs.getBoolean("tdwr", d.tdwr),
             cities = prefs.getBoolean("cities", d.cities), siteMode = prefs.getInt("siteMode", if (prefs.getBoolean("sites", true)) d.siteMode else 0),
             lightning = prefs.getBoolean("lightning", d.lightning), warnings = prefs.getBoolean("warnings", d.warnings),
-            rings = prefs.getBoolean("rings", d.rings), radarOpacity = prefs.getFloat("opacity", d.radarOpacity),
+            rings = prefs.getBoolean("rings", d.rings), coverage = prefs.getBoolean("coverage", d.coverage), radarOpacity = prefs.getFloat("opacity", d.radarOpacity),
             lightningMinutes = prefs.getInt("lwin", d.lightningMinutes),
             stormTracks = prefs.getBoolean("stormTracks", d.stormTracks), stormMarkers = prefs.getBoolean("stormMarkers", d.stormMarkers),
             watches = prefs.getBoolean("watches", d.watches), outlook = prefs.getBoolean("outlook", d.outlook),
@@ -957,7 +958,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 while (isActive) {
                     val pts = if (layers.warnings) wantedPoints() else emptyList()
                     val view = if (layers.warnings) viewBox() else null
-                    val list = if (pts.isEmpty()) emptyList() else runCatching { MeteoAlarmFeed.current(getApplication<Application>(), pts, view = view) }.onFailure { android.util.Log.w("Squall", "MeteoAlarm: $it") }.getOrDefault(emptyList())
+                    val list = if (pts.isEmpty()) emptyList() else runCatching { MeteoAlarmFeed.current(getApplication<Application>(), pts, view = view, ahead = view?.let { Prefetch.expand(it) }) }.onFailure { android.util.Log.w("Squall", "MeteoAlarm: $it") }.getOrDefault(emptyList())
                     if (list.map { it.id to it.sentMs } != maAlerts.map { it.id to it.sentMs }) { maAlerts = list; setAlerts() }
                     // Each country is fetched at most every 2 minutes, so a quick look-round costs
                     // nothing: this just picks up countries the map has moved onto.
@@ -1016,11 +1017,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun pollLightning(window: Long, cold: Boolean) {
-        val c = cam
-        val west = c == null || c.toWorldX(0f) < Merc.x(-104.0)
+        // Loaded for the map and a margin round it, so panning finds lightning already there.
+        val box = viewBox()?.let { Prefetch.expand(it) }
+        val west = box == null || box[2] < -104.0
         // Meteosat's Lightning Imager covers where GOES can't see: fetched around the map and the phone.
-        val around = listOfNotNull(c?.let { it.lat to it.lon }, myLoc)
-        runCatching { lightning.poll(window, west, around) }
+        val around = listOfNotNull(myLoc, cam?.let { it.lat to it.lon })
+        runCatching { lightning.poll(window, west, box, around) }
             .onSuccess { res ->
                 val nowMs = System.currentTimeMillis()
                 // Markers appear as soon as data arrives; timing is shown by each flash's
@@ -1083,6 +1085,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private fun dwdWanted(): Boolean {
         // The car's map doesn't set [cam], so its radar and the phone's position count too.
         val c = cam
+        // Germany anywhere in the map or the margin round it: loaded before it's panned to.
+        val ahead = viewBox()?.let { Prefetch.expand(it) }
+        if (ahead != null && Prefetch.intersects(ahead, 47.2, 55.1, 5.8, 15.1)) return true
         return (c != null && DwdFeed.near(c.lat, c.lon)) || myLoc?.let { (la, lo) -> DwdFeed.near(la, lo) } == true ||
             site?.let { DwdFeed.near(it.lat, it.lon) } == true
     }

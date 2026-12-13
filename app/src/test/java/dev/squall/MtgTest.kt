@@ -53,6 +53,27 @@ class MtgTest {
         assertEquals(5L, dev.squall.data.Flash(0f, 0f, 5L).seenMs)
     }
 
+    @Test fun tilesRoundTheMapAreLoadedToo() {
+        // Zoomed in on Rome: Rome's tile first, its neighbours from the margin next.
+        val box = dev.squall.map.Prefetch.expand(doubleArrayOf(41.6, 42.2, 12.1, 12.9))
+        val t = Mtg.tilesFor(box, emptyList()).toList()
+        assertEquals(40 to 0, t.first())
+        assertTrue(t.containsAll(listOf(20 to 0, 40 to 20, 20 to 20)))
+        // Kansas: GOES covers it, so nothing from Meteosat.
+        assertTrue(Mtg.tilesFor(dev.squall.map.Prefetch.expand(doubleArrayOf(38.0, 40.0, -96.0, -94.0)), emptyList()).isEmpty())
+        // A map of the whole world still fetches a bounded number.
+        assertTrue(Mtg.tilesFor(doubleArrayOf(-85.0, 85.0, -180.0, 180.0), emptyList()).size <= 16)
+    }
+
+    @Test fun prefetchMarginGrowsWithTheView() {
+        val small = dev.squall.map.Prefetch.expand(doubleArrayOf(50.0, 51.0, 10.0, 11.0))
+        assertEquals(42.0, small[0], 1e-9); assertEquals(59.0, small[1], 1e-9)
+        assertEquals(2.0, small[2], 1e-9); assertEquals(19.0, small[3], 1e-9)
+        val big = dev.squall.map.Prefetch.expand(doubleArrayOf(30.0, 60.0, -10.0, 30.0))
+        assertEquals(0.0, big[0], 1e-9); assertEquals(85.0, big[1], 1e-9)
+        assertEquals(-50.0, big[2], 1e-9); assertEquals(70.0, big[3], 1e-9)
+    }
+
     @Test fun windowsCoverTheRequestedSpan() {
         val m = Mtg.STEP_MS
         assertEquals(listOf(10 * m, 11 * m, 12 * m), Mtg.steps(10 * m + 1, 12 * m))
