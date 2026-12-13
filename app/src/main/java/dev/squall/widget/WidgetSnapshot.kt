@@ -7,6 +7,7 @@ import dev.squall.Hazard
 import dev.squall.alertShapesOf
 import dev.squall.areaShapesOf
 import dev.squall.data.AlertFeed
+import dev.squall.data.DwdFeed
 import dev.squall.map.Earth
 import dev.squall.data.OdimFeed
 import dev.squall.data.Products
@@ -74,7 +75,11 @@ object WidgetSnapshot {
         val nexrad = site != null && !site.international
 
         val frameJob = async { site?.let { runCatching { latestFrame(it) }.getOrNull() } }
-        val alertsJob = async { if (nexrad || site == null) runCatching { AlertFeed.current() }.getOrDefault(emptyList()) else emptyList() }
+        val alertsJob = async {
+            val nws = async { if (nexrad || site == null) runCatching { AlertFeed.current() }.getOrDefault(emptyList()) else emptyList() }
+            val dwd = async { if (DwdFeed.near(lat, lon)) runCatching { DwdFeed.current() }.getOrDefault(emptyList()) else emptyList() }
+            nws.await() + dwd.await()
+        }
         val watchesJob = async { if (nexrad && layers.watches) runCatching { SpcFeed.currentWatches() }.getOrNull() else null }
         val outlookJob = async { if (nexrad && layers.outlook) runCatching { SpcFeed.currentOutlook() }.getOrNull() else null }
         val stormsJob = async {

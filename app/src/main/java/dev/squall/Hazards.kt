@@ -21,7 +21,8 @@ fun insideRing(r: List<Pair<Double, Double>>, lat: Double, lon: Double): Boolean
 /** Even-odd test over several rings, so holes count. */
 fun insideRings(rings: List<List<Pair<Double, Double>>>, lat: Double, lon: Double) = rings.count { insideRing(it, lat, lon) } % 2 == 1
 
-fun alertsAt(alerts: List<Alert>, lat: Double, lon: Double) = alerts.filter { a -> a.rings.any { insideRing(it, lat, lon) } }
+/** Even-odd over each warning's rings: DWD areas carry holes; NWS polygons never overlap, so for them it's the same as any. */
+fun alertsAt(alerts: List<Alert>, lat: Double, lon: Double) = alerts.filter { a -> insideRings(a.rings, lat, lon) }
 
 fun watchesAt(watches: List<MapArea>, lat: Double, lon: Double, now: Long = System.currentTimeMillis()) =
     watches.filter { a -> (a.endsMs == 0L || a.endsMs > now) && insideRings(a.rings, lat, lon) }
@@ -34,7 +35,7 @@ fun hazardsAt(
 ): List<Hazard> {
     val out = ArrayList<Hazard>()
     for (a in alertsAt(alerts, lat, lon)) {
-        val r = when (a.event) {
+        val r = if (a.level > 0) 60 + 8 * a.level else when (a.event) {
             "Tornado Warning" -> 100; "Extreme Wind Warning" -> 95; "Severe Thunderstorm Warning" -> 90
             "Snow Squall Warning" -> 85; "Flash Flood Warning" -> 80; else -> 75
         }
