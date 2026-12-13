@@ -224,21 +224,33 @@ class LightningFeed {
         private set
 
     /** Returns all flashes newer than [windowMs] plus the ones that just arrived. */
-    suspend fun poll(windowMs: Long, west: Boolean): Result = coroutineScope {
+    suspend fun poll(windowMs: Long, west: Boolean, around: List<Pair<Double, Double>> = emptyList()): Result = coroutineScope {
         val now = System.currentTimeMillis()
+        // Europe, Africa and the Middle East, from Meteosat's Lightning Imager: at most once a minute.
+        val europe = async {
+            if (around.isEmpty()) emptyList()
+            else if (now - mtgAt < 60_000 && windowMs <= mtgWindow) mtgLast.filter { it.timeMs >= now - windowMs }
+            else runCatching { mtg.poll(windowMs, around) }.getOrDefault(mtgLast).also { mtgLast = it; mtgAt = now; mtgWindow = windowMs }
+        }
         // A longer window than last time (loop history): list again from the new edge so the
         // older files get fetched; already-fetched files are skipped via [done].
         synchronized(done) { if (windowMs > lastWindowMs) lastKey.clear(); lastWindowMs = windowMs }
         val sats = if (west) listOf("noaa-goes19", "noaa-goes18") else listOf("noaa-goes19")
         val jobs = sats.map { bucket -> async { fetchNew(bucket, now, windowMs, west) } }
         val fresh = jobs.awaitAll().flatten()
+        val eu = europe.await()
         synchronized(flashes) {
             flashes.addAll(fresh)
             val cut = now - windowMs
             flashes.removeAll { it.timeMs < cut }
-            Result(ArrayList(flashes), fresh)
+            Result(ArrayList(flashes) + eu, fresh)
         }
     }
+
+    private val mtg = Mtg.Feed()
+    @Volatile private var mtgLast: List<Flash> = emptyList()
+    @Volatile private var mtgAt = 0L
+    @Volatile private var mtgWindow = 0L
 
     private suspend fun fetchNew(bucket: String, now: Long, windowMs: Long, west: Boolean): List<Flash> = coroutineScope {
         val since = now - windowMs - 20_000
@@ -287,6 +299,7 @@ class LightningFeed {
     fun reset() {
         synchronized(flashes) { flashes.clear() }
         synchronized(done) { done.clear(); lastKey.clear() }
+        mtg.reset(); mtgLast = emptyList(); mtgAt = 0L
     }
 
     private val done = HashSet<String>()
