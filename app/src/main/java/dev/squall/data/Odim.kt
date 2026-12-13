@@ -348,10 +348,10 @@ object OdimFeed {
      * whole volumes, others one sweep per file.
      */
     private object Opera {
-        // The main endpoint is down for now; the backup carries the live data.
+        // The service moved to EUMETSAT's cloud in December 2026; the ECMWF backup mirrors it.
         private val endpoints = listOf(
+            "https://s3.r1.cloud.eumetsat.int/openradar-24h",
             "https://object-store.os-api.cci1.ecmwf.int/openradar-24h-backup",
-            "https://s3.waw3-1.cloudferro.com/openradar-24h",
         )
         @Volatile private var endpoint = endpoints[0]
         private val dayFmt = utc("yyyy/MM/dd")

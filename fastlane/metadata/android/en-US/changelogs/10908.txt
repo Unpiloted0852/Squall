@@ -1,0 +1,3 @@
+- Lightning over Europe, Africa and the Middle East from the Meteosat satellite
+- Settings for the United States and Europe now have their own sections in Layers
+- European radars load from the new EUMETNET server

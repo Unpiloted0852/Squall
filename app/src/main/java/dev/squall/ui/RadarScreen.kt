@@ -432,7 +432,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
                     // Outside the lightning mappers' view the flash count means nothing; just say so.
-                    val lightningHere = cam?.let { dev.squall.data.Glm.covers(it.lat, it.lon) } ?: true
+                    val lightningHere = cam?.let { dev.squall.data.Glm.covers(it.lat, it.lon) || dev.squall.data.Mtg.covers(it.lat, it.lon) } ?: true
                     if (lightningHere) LightningChip(vm) else if (vm.layers.lightning) NoLightningChip()
                     vm.error?.let { ErrorChip(it) { vm.refresh() } }
                     if (vm.splitActive) vm.error2?.let { ErrorChip(it) { vm.refresh() } }
@@ -591,15 +591,21 @@ private fun LightningChip(vm: AppModel) {
     if (!vm.layers.lightning) return
     val n = vm.nearest
     val stale = vm.lightningAt > 0 && vm.now - vm.lightningAt > 90_000
+    // Meteosat's lightning comes in 5-minute maps about a quarter of an hour behind; say so there.
+    val mtg = vm.cam?.let { dev.squall.data.Mtg.covers(it.lat, it.lon) } ?: false
+    val mtgNote = if (mtg) " · Meteosat, ~15 min behind" else ""
     val text = when {
         vm.lightningError || stale -> "Lightning feed delayed — retrying"
         vm.lightningAt == 0L -> "Loading lightning…"
-        n == null -> "No lightning within ${dev.squall.Units.dist(80.0)} · ${vm.flashes.count { vm.now - it.timeMs < vm.layers.lightningMinutes * 60_000L }} flashes on map"
+        n == null -> "No lightning within ${dev.squall.Units.dist(80.0)} · ${vm.flashes.count { vm.now - it.timeMs < vm.layers.lightningMinutes * 60_000L }} flashes on map" + mtgNote
         else -> {
-            "Nearest %s %s, %s · %d within %s in 5 min".format(dev.squall.Units.dist(n.distKm), compass(n.bearing), ageText(n.ageMs), n.count5min, dev.squall.Units.dist(80.0))
+            // Meteosat's newest map is already 10+ minutes old, so a last-5-minutes count would always read 0.
+            if (mtg) "Nearest %s %s, %s".format(dev.squall.Units.dist(n.distKm), compass(n.bearing), ageText(n.ageMs)) + mtgNote
+            else "Nearest %s %s, %s · %d within %s in 5 min".format(dev.squall.Units.dist(n.distKm), compass(n.bearing), ageText(n.ageMs), n.count5min, dev.squall.Units.dist(80.0))
         }
     }
-    val hot = n != null && n.distKm * 0.621371 < 10 && n.ageMs < 10 * 60_000
+    // Close and recent: within 10 miles in the last 10 minutes (25 with Meteosat's delay).
+    val hot = n != null && n.distKm * 0.621371 < 10 && n.ageMs < (if (mtg) 25 else 10) * 60_000
     Row(
         Modifier.clip(RoundedCornerShape(10.dp))
             .background(if (hot) Color(0xE67A1A10) else Panel)
@@ -613,7 +619,7 @@ private fun LightningChip(vm: AppModel) {
     }
 }
 
-/** Shown while the map is centred somewhere the GOES lightning mappers can't see. */
+/** Shown while the map is centred somewhere neither GOES nor Meteosat lightning can see. */
 @Composable
 private fun NoLightningChip() {
     Row(

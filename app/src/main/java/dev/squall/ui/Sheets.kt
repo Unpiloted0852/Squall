@@ -275,7 +275,7 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
     BaseSheet(onDismiss) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             SectionTitle("Overlays")
-            Toggle("Lightning (GOES GLM)", "NOAA GOES satellite lightning, about 25 s behind. Each strike's thunder front expands at the speed of sound in real time, out to about 10 miles", l.lightning) { vm.updateLayers(l.copy(lightning = it)) }
+            Toggle("Lightning", "Satellite lightning. The Americas: NOAA GOES, about 25 s behind; each strike's thunder front expands at the speed of sound in real time, out to about 10 miles. Europe, Africa and the Middle East: EUMETSAT Meteosat, 5-minute maps about 15 minutes behind", l.lightning) { vm.updateLayers(l.copy(lightning = it)) }
             if (l.lightning) {
                 Row(Modifier.padding(start = 4.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Show last", color = TextDim, fontSize = 12.sp)
@@ -288,17 +288,31 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                 Toggle("Ring even on silent", "Plays the alert at alarm volume when your ringer is silenced or on vibrate", vm.alertLoud) { vm.updateAlertLoud(it) }
                 AlertChoices(vm)
             }
-            Toggle("Watches", "Tornado and severe thunderstorm watches, shaded by county", l.watches) { vm.updateLayers(l.copy(watches = it)) }
-            Toggle("SPC outlook", "Today's categorical severe thunderstorm risk from the Storm Prediction Center", l.outlook) { vm.updateLayers(l.copy(outlook = it)) }
-            Toggle("Storm reports", "Today's preliminary tornado, wind and hail reports", l.reports) { vm.updateLayers(l.copy(reports = it)) }
-            Toggle("Storm tracks", "Past and forecast positions of each storm cell, every 15 minutes. NEXRAD radars only", l.stormTracks) { vm.updateLayers(l.copy(stormTracks = it)) }
-            Toggle("Storm markers", "Hail, mesocyclone and tornado vortex signature detections from the selected radar", l.stormMarkers) { vm.updateLayers(l.copy(stormMarkers = it)) }
             Text("Radar sites", color = Color.White, fontSize = 15.sp)
             Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(2 to "All", 1 to "Selected only", 0 to "Hidden").forEach { (m, n) -> Chip(n, l.siteMode == m) { vm.updateLayers(l.copy(siteMode = m)) } }
             }
-            if (l.siteMode == 2) Toggle("Airport TDWR radars", "Short-range FAA radars near major airports", l.tdwr) { vm.updateLayers(l.copy(tdwr = it)) }
             Toggle("Range rings", "Every 50 ${dev.squall.Units.dist.label} from the selected radar", l.rings) { vm.updateLayers(l.copy(rings = it)) }
+
+            // Layers that only exist for the US (NWS, SPC, NEXRAD and FAA data) or only for Europe.
+            SectionTitle("United States")
+            Toggle("Watches", "Tornado and severe thunderstorm watches, shaded by county", l.watches) { vm.updateLayers(l.copy(watches = it)) }
+            Toggle("SPC outlook", "Today's categorical severe thunderstorm risk from the Storm Prediction Center", l.outlook) { vm.updateLayers(l.copy(outlook = it)) }
+            Toggle("Storm reports", "Today's preliminary tornado, wind and hail reports", l.reports) { vm.updateLayers(l.copy(reports = it)) }
+            Toggle("Storm tracks", "Past and forecast positions of each storm cell, every 15 minutes. NEXRAD radars only", l.stormTracks) { vm.updateLayers(l.copy(stormTracks = it)) }
+            Toggle("Storm markers", "Hail, mesocyclone and tornado vortex signature detections from the selected NEXRAD radar", l.stormMarkers) { vm.updateLayers(l.copy(stormMarkers = it)) }
+            if (l.siteMode == 2) Toggle("Airport TDWR radars", "Short-range FAA radars near major airports", l.tdwr) { vm.updateLayers(l.copy(tdwr = it)) }
+            Toggle("County lines", null, l.counties) { vm.updateLayers(l.copy(counties = it)) }
+
+            SectionTitle("Europe")
+            Text("Warning level that sounds an alert", color = Color.White, fontSize = 15.sp)
+            Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(1 to "Yellow", 2 to "Orange", 3 to "Red").forEach { (lv, n) -> Chip(n, vm.alertPrefs.minLevel == lv) { vm.setAlertMinLevel(lv) } }
+            }
+            Text(
+                "For \"Alert me for warnings here\": the lowest MeteoAlarm and DWD level that alerts. US warnings are all severe, so this doesn't apply to them.",
+                color = TextDim, fontSize = 11.5.sp, modifier = Modifier.padding(bottom = 6.dp),
+            )
 
             SectionTitle("Map")
             Toggle("Pure black background", "True black land for OLED screens", l.oled) { vm.updateLayers(l.copy(oled = it)) }
@@ -320,7 +334,6 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
             Toggle("Airports", "Runways and airport codes", l.airports) { vm.updateLayers(l.copy(airports = it)) }
             Toggle("Railways", null, l.rail) { vm.updateLayers(l.copy(rail = it)) }
             Toggle("Buildings", "When zoomed in to street level", l.buildings) { vm.updateLayers(l.copy(buildings = it)) }
-            Toggle("County lines", null, l.counties) { vm.updateLayers(l.copy(counties = it)) }
 
             SectionTitle("Radar")
             Text("Live sweep", color = Color.White, fontSize = 15.sp)
@@ -398,7 +411,9 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                     "EUMETNET OPERA maximum reflectivity composite of Europe (CC BY 4.0), every 5 minutes.\n" +
                     "Canadian radars: Environment and Climate Change Canada 1 km precipitation mosaic (Open Government Licence – Canada), every 6 minutes.\n" +
                     "Lightning: NOAA GOES-19/GOES-18 Geostationary Lightning Mapper, polled every 10 s. GLM sees in-cloud and " +
-                    "cloud-to-ground flashes from orbit; positions are good to a few km.\n" +
+                    "cloud-to-ground flashes from orbit; positions are good to a few km. Europe, Africa and the Middle East: " +
+                    "EUMETSAT Meteosat Third Generation Lightning Imager, accumulated flash area (5-minute maps on a 2 km grid) " +
+                    "via EUMETView, checked every minute.\n" +
                     "Warnings: National Weather Service (api.weather.gov), checked every 15 s. Germany: Deutscher Wetterdienst " +
                     "(opendata.dwd.de, CC BY 4.0), every minute; warning areas © GeoBasis-DE / BKG. Rest of Europe: " +
                     "EUMETNET – MeteoAlarm and its member national weather services (feeds.meteoalarm.org), every 2 minutes, " +
@@ -420,7 +435,7 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
     }
 }
 
-/** The kinds of warning that sound an alert, and how strong a European warning must be. */
+/** The kinds of warning that sound an alert (the European level is in the sheet's Europe section). */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun AlertChoices(vm: AppModel) {
@@ -431,11 +446,7 @@ private fun AlertChoices(vm: AppModel) {
     ) {
         dev.squall.AlertKind.entries.forEach { k -> val on = k !in p.off; Chip(k.label, on) { vm.setAlertKind(k, !on) } }
     }
-    Text("European warnings from", color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
-    Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(1 to "Yellow", 2 to "Orange", 3 to "Red").forEach { (lv, n) -> Chip(n, p.minLevel == lv) { vm.setAlertMinLevel(lv) } }
-    }
-    Text("US warnings are all severe, so only the kinds above apply to them", color = TextDim, fontSize = 11.5.sp, modifier = Modifier.padding(bottom = 6.dp))
+    Text("The level for European warnings is under Europe below", color = TextDim, fontSize = 11.5.sp, modifier = Modifier.padding(bottom = 6.dp))
 }
 
 @Composable

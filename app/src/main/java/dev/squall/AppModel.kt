@@ -1015,7 +1015,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private suspend fun pollLightning(window: Long, cold: Boolean) {
         val c = cam
         val west = c == null || c.toWorldX(0f) < Merc.x(-104.0)
-        runCatching { lightning.poll(window, west) }
+        // Meteosat's Lightning Imager covers where GOES can't see: fetched around the map and the phone.
+        val around = listOfNotNull(c?.let { it.lat to it.lon }, myLoc)
+        runCatching { lightning.poll(window, west, around) }
             .onSuccess { res ->
                 val nowMs = System.currentTimeMillis()
                 // Markers appear as soon as data arrives; timing is shown by each flash's
