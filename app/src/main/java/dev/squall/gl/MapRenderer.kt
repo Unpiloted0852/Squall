@@ -86,6 +86,10 @@ class AreaShape(val fans: FloatArray, val quad: FloatArray, val fill: Int, val l
 class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : GLSurfaceView.Renderer {
     @Volatile var cam: Cam = Cam(0.25, 0.4, 4.0, 1, 1, 1f)
     @Volatile var frame: RadarFrame? = null
+    /** Split view: the frame drawn right of the divider, [frame] left of it; null for one product. */
+    @Volatile var frame2: RadarFrame? = null
+    /** The divider's place as a fraction of the screen's width from the left. */
+    @Volatile var splitAt = 0.5f
     @Volatile var keepKeys: Set<String> = emptySet()
     @Volatile var layers = Layers()
     @Volatile var flashes: FlashBuf? = null
@@ -236,7 +240,17 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         drawAreaFills(c)
 
         // Radar sweep.
-        frame?.let { drawRadar(it, c, ly.radarOpacity) }
+        val f2 = frame2
+        if (f2 == null) frame?.let { drawRadar(it, c, ly.radarOpacity) }
+        else {
+            // Split view: each product clipped to its side of the divider. The divider is a screen
+            // line, so a scissor box holds whichever way the map is turned.
+            val px = (splitAt.coerceIn(0f, 1f) * w).toInt()
+            glEnable(GL_SCISSOR_TEST)
+            frame?.let { glScissor(0, 0, px, h); drawRadar(it, c, ly.radarOpacity) }
+            glScissor(px, 0, w - px, h); drawRadar(f2, c, ly.radarOpacity)
+            glDisable(GL_SCISSOR_TEST)
+        }
         trimFrames()
 
         // Boundaries, over the radar like a chart overlay.
@@ -563,11 +577,11 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
     private fun trimFrames() {
         if (gpuFrames.size <= 2) return
         val keep = keepKeys
-        val cur = frame?.key
+        val cur = frame?.key; val cur2 = frame2?.key
         val it = gpuFrames.entries.iterator()
         while (it.hasNext()) {
             val (k, g) = it.next()
-            if (k != cur && k !in keep) {
+            if (k != cur && k != cur2 && k !in keep) {
                 glDeleteTextures(3, intArrayOf(g.data, g.idx, g.pal), 0)
                 it.remove()
             }

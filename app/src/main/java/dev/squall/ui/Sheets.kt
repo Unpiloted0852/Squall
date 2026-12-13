@@ -128,6 +128,22 @@ fun ProductSheet(vm: AppModel, onDismiss: () -> Unit) {
             Text("${vm.site?.icao} is an airport TDWR: reflectivity and velocity only, updated about every minute out to 55 miles.",
                 color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
         }
+        SectionTitle("Split view")
+        Toggle("Two products side by side", "Drag the line on the map to show more of either side", vm.split && !vm.composite) { vm.showSplit(it) }
+        if (vm.split && !vm.composite) {
+            val site = vm.site
+            val choices = Products.all.filter { it != vm.product && (site == null || vm.supports(site, it)) }
+            if (choices.isEmpty()) {
+                Text("${site?.icao ?: "This radar"} has only ${vm.product.name.lowercase()}.", color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
+            } else {
+                Text("Right side (left: ${vm.product.short})", color = TextDim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp, bottom = 6.dp))
+                choices.chunked(4).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
+                        row.forEach { p -> Chip(p.short, p == vm.splitProduct) { vm.selectProduct2(p) } }
+                    }
+                }
+            }
+        }
         if (vm.composite) {
             val about = when (vm.compSource?.id) {
                 "opera" -> "EUMETNET OPERA's mosaic of about 150 European radars, 1 km detail, every 5 minutes."

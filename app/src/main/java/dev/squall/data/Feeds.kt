@@ -429,7 +429,11 @@ object LiveRadarFeed {
      * on the first chunk of a volume scan. Starts at the newest chunk rather than replaying
      * the whole volume: the sweep is seeded from Level 3 instead.
      */
-    suspend fun stream(icao: String, enc: Level2.Enc, onChunk: suspend (List<L2Radial>, Boolean) -> Unit) = coroutineScope {
+    suspend fun stream(icao: String, enc: Level2.Enc, onChunk: suspend (List<L2Radial>, Boolean) -> Unit): Unit =
+        stream(icao, listOf(enc)) { rads, newVol -> onChunk(rads[0], newVol) }
+
+    /** As [stream], decoding each chunk once per encoding in [encs] (split view shows two moments of one stream). */
+    suspend fun stream(icao: String, encs: List<Level2.Enc>, onChunk: suspend (List<List<L2Radial>>, Boolean) -> Unit): Unit = coroutineScope {
         var vol = currentVolume(icao) ?: throw IOException("No live stream for $icao")
         var last: String? = Net.s3List(BUCKET, "$icao/$vol/").let { if (it.size >= 2) it[it.size - 2] else null }
         var idle = 0
@@ -447,7 +451,7 @@ object LiveRadarFeed {
             for ((i, k) in keys.withIndex()) {
                 val b = bodies[i].await()
                 if (b != null) {
-                    val rad = withContext(Dispatchers.Default) { runCatching { Level2.parseChunk(b, enc) }.getOrDefault(emptyList()) }
+                    val rad = withContext(Dispatchers.Default) { encs.map { enc -> runCatching { Level2.parseChunk(b, enc) }.getOrDefault(emptyList()) } }
                     onChunk(rad, k.endsWith("-S"))
                 }
                 last = k
