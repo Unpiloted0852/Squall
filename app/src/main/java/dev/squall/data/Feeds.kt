@@ -37,6 +37,21 @@ object Net {
     suspend fun text(url: String, headers: Map<String, String> = emptyMap()) = String(bytes(url, headers))
 
     /**
+     * MeteoAlarm's feed server answers most requests that carry a User-Agent with a server error,
+     * browsers' included, and every request without one; OkHttp adds its own, so it's taken off.
+     */
+    private val bare by lazy {
+        http.newBuilder().addNetworkInterceptor { c -> c.proceed(c.request().newBuilder().removeHeader("User-Agent").build()) }.build()
+    }
+
+    suspend fun textWithoutAgent(url: String): String = withContext(Dispatchers.IO) {
+        bare.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("HTTP ${r.code} for $url")
+            r.body!!.string()
+        }
+    }
+
+    /**
      * A whole file in pieces fetched side by side, for servers that are slow per connection. The
      * first piece also tells the file's size; a server that ignores ranges just sends it all.
      */
@@ -297,6 +312,12 @@ class Alert(
     val group: String? = null,
     /** Credit line for warnings from outside the NWS. */
     val source: String? = null,
+    /** When the issuer sent it, if known. */
+    val sentMs: Long = 0,
+    /** The issuer's own page for this warning. */
+    val web: String? = null,
+    /** Where the full warning (CAP) can be fetched, when the list only gives a summary. */
+    val detailUrl: String? = null,
 )
 
 object AlertFeed {

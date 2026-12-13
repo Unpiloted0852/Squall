@@ -22,7 +22,7 @@ Weather radar and live lightning for Android.
 - Canadian radars, and European radars from more than 20 countries, including Germany, France, the Netherlands, Spain, Poland and the Nordic countries
 - Composite of all radars in one map, picked by where you look: the US, Alaska, Hawaii, the Caribbean, Guam and Europe
 - Live lightning with real-time thunder fronts
-- NWS warning polygons, with optional alerts for warnings at your location
+- Official warnings: NWS warning polygons in the US, and warnings across Europe from the Deutscher Wetterdienst and [MeteoAlarm](https://www.meteoalarm.org), with optional alerts for the kinds of warning you choose at your location
 - Tornado and severe thunderstorm watches, the SPC day 1 outlook and today's storm reports
 - Storm tracks with 15-minute forecast positions, plus hail, mesocyclone and TVS markers from the radar's storm algorithms
 - Loops, a point inspector and a distance tool
@@ -42,9 +42,9 @@ On a real car, Android Auto only lists apps whose install record names the Play 
 
 After that, Squall installs its own updates the same way, so it stays on the car screen. It switches Wireless debugging on only for the moment it needs it, and back off only while USB debugging is on (turning both off would stop other apps that use debugging). **Keep Squall paired** (on by default) turns off Android's 7-day limit on debugging pairings for the whole phone; without it you'd pair again every week. If an update was installed some other way, **Fix car access** in the same place puts it back. The connection is made with [libadb-android](https://github.com/MuntashirAkon/libadb-android) and only ever goes to your own phone.
 
-Data: NOAA NEXRAD, MRMS and GOES (via the NOAA Open Data program), National Weather Service, NOAA Storm Prediction Center, Deutscher Wetterdienst, Finnish Meteorological Institute, SMHI, Danish Meteorological Institute, Czech Hydrometeorological Institute, EUMETNET OPERA, Environment and Climate Change Canada, Natural Earth, US Census Bureau, OpenStreetMap contributors (tiles by OpenFreeMap), Open-Meteo geocoding (GeoNames).
+Data: NOAA NEXRAD, MRMS and GOES (via the NOAA Open Data program), National Weather Service, NOAA Storm Prediction Center, Deutscher Wetterdienst, EUMETNET – MeteoAlarm and its member weather services, Finnish Meteorological Institute, SMHI, Danish Meteorological Institute, Czech Hydrometeorological Institute, EUMETNET OPERA, Environment and Climate Change Canada, Natural Earth, US Census Bureau, OpenStreetMap contributors (tiles by OpenFreeMap), Open-Meteo geocoding (GeoNames).
 
-Not for navigation or life-safety decisions. Follow official NWS warnings.
+Not for navigation or life-safety decisions. Follow official warnings from your national weather service.
 
 ## License
 

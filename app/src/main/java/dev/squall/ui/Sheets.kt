@@ -266,9 +266,12 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                     listOf(5, 10, 15, 30).forEach { m -> Chip("$m min", l.lightningMinutes == m) { vm.updateLayers(l.copy(lightningMinutes = m)) } }
                 }
             }
-            Toggle("Warnings", "Tornado, severe thunderstorm, flash flood and marine warnings from the NWS, and all official warnings for Germany from the DWD", l.warnings) { vm.updateLayers(l.copy(warnings = it)) }
+            Toggle("Warnings", "Tornado, severe thunderstorm, flash flood and marine warnings from the NWS, and official warnings across Europe from the DWD (Germany) and MeteoAlarm", l.warnings) { vm.updateLayers(l.copy(warnings = it)) }
             Toggle("Alert me for warnings here", "Sounds the emergency tone when a warning is issued for your current location. Not a replacement for official alerts", vm.alertWatch) { vm.onAlertWatch?.invoke(it) }
-            if (vm.alertWatch) Toggle("Ring even on silent", "Plays the alert at alarm volume when your ringer is silenced or on vibrate", vm.alertLoud) { vm.updateAlertLoud(it) }
+            if (vm.alertWatch) {
+                Toggle("Ring even on silent", "Plays the alert at alarm volume when your ringer is silenced or on vibrate", vm.alertLoud) { vm.updateAlertLoud(it) }
+                AlertChoices(vm)
+            }
             Toggle("Watches", "Tornado and severe thunderstorm watches, shaded by county", l.watches) { vm.updateLayers(l.copy(watches = it)) }
             Toggle("SPC outlook", "Today's categorical severe thunderstorm risk from the Storm Prediction Center", l.outlook) { vm.updateLayers(l.copy(outlook = it)) }
             Toggle("Storm reports", "Today's preliminary tornado, wind and hail reports", l.reports) { vm.updateLayers(l.copy(reports = it)) }
@@ -381,7 +384,9 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                     "Lightning: NOAA GOES-19/GOES-18 Geostationary Lightning Mapper, polled every 10 s. GLM sees in-cloud and " +
                     "cloud-to-ground flashes from orbit; positions are good to a few km.\n" +
                     "Warnings: National Weather Service (api.weather.gov), checked every 15 s. Germany: Deutscher Wetterdienst " +
-                    "(opendata.dwd.de, CC BY 4.0), every minute; warning areas © GeoBasis-DE / BKG.\n" +
+                    "(opendata.dwd.de, CC BY 4.0), every minute; warning areas © GeoBasis-DE / BKG. Rest of Europe: " +
+                    "EUMETNET – MeteoAlarm and its member national weather services (feeds.meteoalarm.org), every 2 minutes, " +
+                    "shown with each warning's issuing service and time of issue. " + dev.squall.data.MeteoAlarmFeed.DISCLAIMER + "\n" +
                     "Watches: NOAA/NWS watch, warning and advisory map service, every 2 minutes.\n" +
                     "Storm tracks, hail, mesocyclone and TVS: NEXRAD Level 3 storm products from the NWS (tgftp.nws.noaa.gov), every minute.\n" +
                     "Outlook and storm reports: NOAA Storm Prediction Center.\n" +
@@ -390,8 +395,31 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                     "Not for navigation or life-safety decisions. Follow official warnings from your national weather service.",
                 color = TextDim, fontSize = 11.5.sp, lineHeight = 16.sp,
             )
+            val uri = androidx.compose.ui.platform.LocalUriHandler.current
+            Text(
+                "www.meteoalarm.org", color = Accent, fontSize = 11.5.sp,
+                modifier = Modifier.clickable { uri.openUri(dev.squall.data.MeteoAlarmFeed.LINK) }.padding(vertical = 6.dp),
+            )
         }
     }
+}
+
+/** The kinds of warning that sound an alert, and how strong a European warning must be. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun AlertChoices(vm: AppModel) {
+    val p = vm.alertPrefs
+    Text("Alert for", color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
+    androidx.compose.foundation.layout.FlowRow(
+        Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        dev.squall.AlertKind.entries.forEach { k -> val on = k !in p.off; Chip(k.label, on) { vm.setAlertKind(k, !on) } }
+    }
+    Text("European warnings from", color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
+    Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(1 to "Yellow", 2 to "Orange", 3 to "Red").forEach { (lv, n) -> Chip(n, p.minLevel == lv) { vm.setAlertMinLevel(lv) } }
+    }
+    Text("US warnings are all severe, so only the kinds above apply to them", color = TextDim, fontSize = 11.5.sp, modifier = Modifier.padding(bottom = 6.dp))
 }
 
 @Composable
@@ -449,15 +477,28 @@ fun AlertSheet(a: Alert, onHeight: ((Int) -> Unit)? = null, side: androidx.compo
                 }
             }
         }
+        // MeteoAlarm's list only summarises: the issuer's own text comes with the full warning.
+        val full by produceState<dev.squall.data.MeteoAlarmFeed.Detail?>(null, a.id) { value = dev.squall.data.MeteoAlarmFeed.detail(a) }
+        val f = full
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-            Text(a.headline, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(f?.headline?.takeIf { it.isNotBlank() } ?: a.headline, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
-            Text(a.description.replace(Regex("(?<!\n)\n(?!\n)"), " "), color = Color(0xFFD0D6DE), fontSize = 13.sp, lineHeight = 18.sp)
-            if (a.instruction.isNotBlank()) {
+            val desc = listOfNotNull(f?.description?.takeIf { it.isNotBlank() }, a.description.takeIf { it.isNotBlank() && f != null && a.detailUrl != null })
+                .ifEmpty { listOf(a.description) }.joinToString("\n\n")
+            Text(desc.replace(Regex("(?<!\n)\n(?!\n)"), " "), color = Color(0xFFD0D6DE), fontSize = 13.sp, lineHeight = 18.sp)
+            val instr = f?.instruction?.takeIf { it.isNotBlank() } ?: a.instruction
+            if (instr.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
-                Text(a.instruction.replace(Regex("(?<!\n)\n(?!\n)"), " "), color = Color(0xFFFFD9A0), fontSize = 13.sp, lineHeight = 18.sp)
+                Text(if (f != null) instr else instr.replace(Regex("(?<!\n)\n(?!\n)"), " "), color = Color(0xFFFFD9A0), fontSize = 13.sp, lineHeight = 18.sp)
             }
-            if (a.source != null) Text("Source: ${a.source}", color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp))
+            if (a.detailUrl != null) {
+                val who = f?.sender?.takeIf { it.isNotBlank() }?.let { "$it via ${dev.squall.data.MeteoAlarmFeed.CREDIT}" } ?: a.source
+                Text("Source: $who" + (if (a.sentMs > 0) " · issued ${dev.squall.Clock.dayTime(a.sentMs)}" else ""), color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp))
+                val uri = androidx.compose.ui.platform.LocalUriHandler.current
+                Text("View on www.meteoalarm.org", color = Accent, fontSize = 12.sp,
+                    modifier = Modifier.clickable { uri.openUri(a.web ?: dev.squall.data.MeteoAlarmFeed.LINK) }.padding(vertical = 6.dp))
+                Text(dev.squall.data.MeteoAlarmFeed.DISCLAIMER, color = TextDim, fontSize = 10.5.sp, lineHeight = 14.sp)
+            } else if (a.source != null) Text("Source: ${a.source}", color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp))
         }
     }
 }

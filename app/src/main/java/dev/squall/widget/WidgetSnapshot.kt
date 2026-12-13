@@ -4,10 +4,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import dev.squall.AppModel
 import dev.squall.Hazard
+import dev.squall.alertFillsOf
 import dev.squall.alertShapesOf
 import dev.squall.areaShapesOf
 import dev.squall.data.AlertFeed
 import dev.squall.data.DwdFeed
+import dev.squall.data.MeteoAlarmFeed
 import dev.squall.map.Earth
 import dev.squall.data.OdimFeed
 import dev.squall.data.Products
@@ -78,7 +80,8 @@ object WidgetSnapshot {
         val alertsJob = async {
             val nws = async { if (nexrad || site == null) runCatching { AlertFeed.current() }.getOrDefault(emptyList()) else emptyList() }
             val dwd = async { if (DwdFeed.near(lat, lon)) runCatching { DwdFeed.current() }.getOrDefault(emptyList()) else emptyList() }
-            nws.await() + dwd.await()
+            val ma = async { runCatching { MeteoAlarmFeed.current(app, listOf(lat to lon)) }.getOrDefault(emptyList()) }
+            nws.await() + dwd.await() + ma.await()
         }
         val watchesJob = async { if (nexrad && layers.watches) runCatching { SpcFeed.currentWatches() }.getOrNull() else null }
         val outlookJob = async { if (nexrad && layers.outlook) runCatching { SpcFeed.currentOutlook() }.getOrNull() else null }
@@ -106,7 +109,7 @@ object WidgetSnapshot {
         renderer.frame = frame
         renderer.keepKeys = setOfNotNull(frame?.key)
         if (layers.warnings) renderer.alerts = alertShapesOf(alerts)
-        renderer.areas = areaShapesOf(outlook.orEmpty(), watches.orEmpty())
+        renderer.areas = (if (layers.warnings) alertFillsOf(alerts) else emptyList()) + areaShapesOf(outlook.orEmpty(), watches.orEmpty())
         if (layers.stormTracks) renderer.stormLines = stormLinesOf(storms)
         val paints = OverlayPaints(density)
         val labels = tm.labels(cam).filter {

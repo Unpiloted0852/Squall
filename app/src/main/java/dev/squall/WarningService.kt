@@ -21,8 +21,10 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import dev.squall.data.Alert
 import dev.squall.data.AlertFeed
 import dev.squall.data.DwdFeed
+import dev.squall.data.MeteoAlarmFeed
 import dev.squall.data.Net
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -114,7 +116,8 @@ class WarningService : Service() {
 
     private suspend fun check() {
         val loc = last ?: return
-        if (DwdFeed.covers(loc.latitude, loc.longitude)) return checkDwd(loc)
+        if (DwdFeed.covers(loc.latitude, loc.longitude)) return checkEurope(loc, DwdFeed.current(), "dwd")
+        if (MeteoAlarmFeed.near(loc.latitude, loc.longitude)) return checkEurope(loc, MeteoAlarmFeed.current(this, listOf(loc.latitude to loc.longitude)), "ma")
         val url = "https://api.weather.gov/alerts/active?status=actual&message_type=alert,update&point=" +
             "%.4f,%.4f".format(Locale.US, loc.latitude, loc.longitude) +
             "&event=" + AlertFeed.events.joinToString(",") { URLEncoder.encode(it, "UTF-8") }
@@ -122,6 +125,7 @@ class WarningService : Service() {
         val feats = JSONObject(body).optJSONArray("features") ?: return
         val now = System.currentTimeMillis()
         val seen = loadSeen(now)
+        val want = AlertPrefs.read(prefs)
         var changed = false
         for (i in 0 until feats.length()) {
             val p = feats.getJSONObject(i).getJSONObject("properties")
@@ -130,6 +134,9 @@ class WarningService : Service() {
             val vtec = param("VTEC")
             val action = vtec?.split('.')?.getOrNull(1)
             if (action == "CAN" || action == "EXP") continue
+            val event = p.optString("event")
+            // A kind the user turned off isn't marked seen, so turning it back on alerts for it.
+            if (!want.wants(AlertKind.of(event, null), 0)) continue
             // One alert per warning, however many follow-up statements it gets.
             val key = vtec?.split('.')?.let { if (it.size > 6) "${it[2]}.${it[3]}.${it[4]}.${it[5]}" else null } ?: p.optString("id")
             val exp = parseTime(p.optString("ends").takeIf { it != "null" && it.isNotBlank() } ?: p.optString("expires"))
@@ -137,7 +144,6 @@ class WarningService : Service() {
             if (key in seen) continue
             seen[key] = if (exp > 0) exp else now + 6 * 3600_000L
             changed = true
-            val event = p.optString("event")
             val details = listOfNotNull(
                 param("tornadoDetection")?.let { "Tornado ${it.lowercase()}" },
                 param("tornadoDamageThreat")?.let { "${it.lowercase().replaceFirstChar(Char::titlecase)} damage threat" },
@@ -155,23 +161,27 @@ class WarningService : Service() {
     }
 
     /**
-     * Germany: DWD warnings covering the location, at the levels that call for action now: severe and
-     * extreme (red, purple), and thunderstorms, hail and tornadoes from the orange level up.
+     * Europe: DWD (Germany) or MeteoAlarm warnings covering the location, of the kinds and levels the
+     * user chose. MeteoAlarm's lists only summarise, so the full text is fetched for the notification.
      */
-    private suspend fun checkDwd(loc: Location) {
+    private suspend fun checkEurope(loc: Location, list: List<Alert>, prefix: String) {
         val now = System.currentTimeMillis()
         val seen = loadSeen(now)
         var changed = false
-        for (a in alertsAt(DwdFeed.current(), loc.latitude, loc.longitude)) {
-            if (a.level < 3 && !(a.level == 2 && a.group in DWD_SUDDEN)) continue
-            // One alert per kind and level, however often DWD reissues it; a higher level alerts again.
-            val key = "dwd.${a.group}.${a.level}"
+        val want = AlertPrefs.read(prefs)
+        for (a in alertsAt(list, loc.latitude, loc.longitude)) {
+            if (!want.wants(a)) continue
+            // One alert per kind and level, however often it's reissued; a higher level alerts again.
+            val key = "$prefix.${a.group}.${a.level}"
             if (key in seen) continue
             seen[key] = if (a.expiresMs > now) a.expiresMs else now + 6 * 3600_000L
             changed = true
             val until = if (a.expiresMs > 0) "Until " + Clock.time(a.expiresMs) else null
-            val line = listOfNotNull(until, a.tags.take(2).joinToString(" · ").takeIf { it.isNotEmpty() }).joinToString(" · ")
-            val desc = a.description.replace(Regex("\\s*\n\\s*"), " ").trim()
+            val line = listOfNotNull(until, a.tags.take(if (a.detailUrl != null) 3 else 2).joinToString(" · ").takeIf { it.isNotEmpty() }).joinToString(" · ")
+            val full = MeteoAlarmFeed.detail(a)
+            val desc = (full?.description?.takeIf { it.isNotBlank() } ?: a.description).replace(Regex("\\s*\n\\s*"), " ").trim() +
+                (if (a.detailUrl != null) "\n\nSource: " + listOfNotNull(full?.sender?.takeIf { it.isNotBlank() }, MeteoAlarmFeed.CREDIT).joinToString(" via ") +
+                    " · meteoalarm.org" else "")
             notifyWarning(key.hashCode(), a.event, line.ifEmpty { a.headline }, listOf(line, desc).filter { it.isNotBlank() }.joinToString("\n\n"))
         }
         if (changed || seen.size != prefs.getStringSet(SEEN, emptySet())!!.size) saveSeen(seen)
@@ -230,7 +240,6 @@ class WarningService : Service() {
         const val PREF_LOUD = "alertLoud"
         private const val ID_WATCH = 7001
         private const val POLL_MS = 60_000L
-        private val DWD_SUDDEN = setOf("THUNDERSTORM", "HAIL", "TORNADO")
 
         fun start(ctx: Context) {
             runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, WarningService::class.java)) }
