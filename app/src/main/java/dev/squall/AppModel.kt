@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import dev.squall.data.Alert
 import dev.squall.data.AlertFeed
 import dev.squall.data.DwdFeed
+import dev.squall.data.MeteoAlarmFeed
 import dev.squall.data.Flash
 import dev.squall.data.CompositeSource
 import dev.squall.data.Composites
@@ -92,6 +93,17 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun refreshAlertWatch() { alertWatch = prefs.getBoolean(WarningService.PREF, false) }
     var alertLoud by mutableStateOf(prefs.getBoolean(WarningService.PREF_LOUD, false)); private set
     fun updateAlertLoud(on: Boolean) { alertLoud = on; prefs.edit().putBoolean(WarningService.PREF_LOUD, on).apply() }
+    /** Which warnings sound an alert (kinds and, for European warnings, the lowest level). */
+    var alertPrefs by mutableStateOf(AlertPrefs.read(prefs)); private set
+    fun setAlertKind(kind: AlertKind, on: Boolean) {
+        val off = if (on) alertPrefs.off - kind else alertPrefs.off + kind
+        prefs.edit().putStringSet(AlertPrefs.OFF, off.map { it.name }.toSet()).apply()
+        alertPrefs = AlertPrefs(off, alertPrefs.minLevel)
+    }
+    fun setAlertMinLevel(level: Int) {
+        prefs.edit().putInt(AlertPrefs.MIN_LEVEL, level).apply()
+        alertPrefs = AlertPrefs(alertPrefs.off, level)
+    }
     var cam by mutableStateOf<Cam?>(null)
     var myLoc by mutableStateOf<Pair<Double, Double>?>(null)
     /** A place to bring into view once the map is up (from the widget). */
@@ -154,7 +166,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val o = if (layers.outlook) outlook else emptyList()
         val now = System.currentTimeMillis()
         val w = if (layers.watches) watches.filter { it.endsMs == 0L || it.endsMs > now } else emptyList()
-        areaShapes = withContext(Dispatchers.Default) { areaShapesOf(o, w, now) }
+        val a = if (layers.warnings) alerts else emptyList()
+        areaShapes = withContext(Dispatchers.Default) { alertFillsOf(a) + areaShapesOf(o, w, now) }
     }
 
     /** The outline to pick out [rings] on the map while its sheet is open. */
@@ -330,7 +343,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val old = layers
         layers = l
         if (old.lightningMinutes != l.lightningMinutes) { lightning.reset(); lightningAt = 0L; if (pollJobs.isNotEmpty()) restartPolling() }
-        if (old.watches != l.watches || old.outlook != l.outlook) viewModelScope.launch { rebuildAreas() }
+        if (old.watches != l.watches || old.outlook != l.outlook || old.warnings != l.warnings) viewModelScope.launch { rebuildAreas() }
     }
 
     fun updateLayers(l: Layers) {
@@ -352,7 +365,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (old.lightningMinutes != l.lightningMinutes) e.putInt("lwin", l.lightningMinutes)
         e.putInt("loopSpeed", loopSpeed).apply()
         if (old.lightningMinutes != l.lightningMinutes) { lightning.reset(); lightningAt = 0L; restartPolling() }
-        if (old.watches != l.watches || old.outlook != l.outlook) viewModelScope.launch { rebuildAreas() }
+        if (old.watches != l.watches || old.outlook != l.outlook || old.warnings != l.warnings) viewModelScope.launch { rebuildAreas() }
     }
 
     private fun loadLayers(): Layers {
@@ -767,6 +780,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     delay(60_000)
                 }
             },
+            // The rest of Europe, from MeteoAlarm; it refreshes each country every 2 minutes and drops
+            // any country it couldn't refresh within 10, as MeteoAlarm's terms require.
+            viewModelScope.launch {
+                while (isActive) {
+                    val pts = if (layers.warnings) wantedPoints() else emptyList()
+                    val list = if (pts.isEmpty()) emptyList() else runCatching { MeteoAlarmFeed.current(getApplication<Application>(), pts) }.onFailure { android.util.Log.w("Squall", "MeteoAlarm: $it") }.getOrDefault(emptyList())
+                    if (list.map { it.id to it.sentMs } != maAlerts.map { it.id to it.sentMs }) { maAlerts = list; setAlerts() }
+                    delay(30_000)
+                }
+            },
             viewModelScope.launch {
                 while (isActive) {
                     now = System.currentTimeMillis()
@@ -864,6 +887,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     private var nwsAlerts: List<Alert> = emptyList()
     private var dwdAlerts: List<Alert> = emptyList()
+    private var maAlerts: List<Alert> = emptyList()
+
+    /** Where warnings matter now: the map's centre, the phone and the selected radar. */
+    private fun wantedPoints(): List<Pair<Double, Double>> =
+        listOfNotNull(cam?.let { it.lat to it.lon }, myLoc, site?.let { it.lat to it.lon })
 
     private fun dwdWanted(): Boolean {
         // The car's map doesn't set [cam], so its radar and the phone's position count too.
@@ -873,9 +901,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun setAlerts() {
-        val list = nwsAlerts + dwdAlerts
+        val list = nwsAlerts + dwdAlerts + maAlerts
         alerts = list
         alertShapes = withContext(Dispatchers.Default) { alertShapesOf(list) }
+        rebuildAreas()
     }
 
     fun alertAt(lat: Double, lon: Double): Alert? = alertsAt(alerts, lat, lon).lastOrNull()

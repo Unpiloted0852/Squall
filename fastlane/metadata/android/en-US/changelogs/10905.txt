@@ -1,0 +1,3 @@
+- Official weather warnings across Europe from MeteoAlarm, including the Netherlands, France, Belgium, Spain, Italy, Poland, Austria, the UK and the Nordic countries, with each national weather service's own text
+- Choose which warnings sound an alert: turn kinds such as frost or fog off, and pick the lowest European level (yellow, orange or red); orange by default
+- Light colour shading inside European warning areas

@@ -81,3 +81,18 @@ class DwdFeedTest {
     }
 }
 
+
+class AlertPrefsTest {
+    @Test fun kindsAndLevels() {
+        val p = AlertPrefs(setOf(AlertKind.COLD), minLevel = 2)
+        assertTrue(p.wants(AlertKind.WIND, 2))
+        assertTrue(!p.wants(AlertKind.WIND, 1))
+        assertTrue(!p.wants(AlertKind.COLD, 3))
+        // NWS warnings carry no level: only the kind counts.
+        assertTrue(p.wants(AlertKind.of("Tornado Warning", null), 0))
+        assertEquals(AlertKind.COLD, AlertKind.of("frost", "FROST"))
+        assertEquals(AlertKind.THUNDER, AlertKind.of(null, "HAIL"))
+        // Anything unmapped still alerts, by level.
+        assertTrue(p.wants(AlertKind.of("x", "OTHER"), 3))
+    }
+}

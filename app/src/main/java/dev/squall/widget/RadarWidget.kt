@@ -149,7 +149,9 @@ object WidgetUpdater {
         mgr.updateAppWidget(id, views(ctx, id, snap, if (cfg.here) null else cfg.name, loc, w.toFloat() / wPx))
         // Warnings and watches bring faster refreshes; the outlook alone doesn't.
         // DWD's lowest level (frost, light snow and the like) can stand for days; it keeps the usual pace.
-        return snap.hazards.any { it.rank >= 60 && (it.ref as? dev.squall.data.Alert)?.level != 1 }
+        // MeteoAlarm's warnings may not be shown more than 10 minutes old, whatever their level.
+        return snap.hazards.any { h -> val a = h.ref as? dev.squall.data.Alert
+            h.rank >= 60 && (a?.level != 1 || a.source?.startsWith(dev.squall.data.MeteoAlarmFeed.CREDIT) == true) }
     }
 
     /** The widget's views for [snap]; [placeName] is null when following your location. */
