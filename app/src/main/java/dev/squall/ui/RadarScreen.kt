@@ -597,7 +597,7 @@ private fun LightningChip(vm: AppModel) {
     val text = when {
         vm.lightningError || stale -> "Lightning feed delayed — retrying"
         vm.lightningAt == 0L -> "Loading lightning…"
-        n == null -> "No lightning within ${dev.squall.Units.dist(80.0)} · ${vm.flashes.count { vm.now - it.timeMs < vm.layers.lightningMinutes * 60_000L }} flashes on map" + mtgNote
+        n == null -> "No lightning within ${dev.squall.Units.dist(80.0)} · ${vm.flashes.count { vm.now - it.seenMs < vm.layers.lightningMinutes * 60_000L }} flashes on map" + mtgNote
         else -> {
             // Meteosat's newest map is already 10+ minutes old, so a last-5-minutes count would always read 0.
             if (mtg) "Nearest %s %s, %s".format(dev.squall.Units.dist(n.distKm), compass(n.bearing), ageText(n.ageMs)) + mtgNote
@@ -683,7 +683,7 @@ private fun InspectorCard(vm: AppModel, frame: RadarFrame?, cam: Cam, p: Offset,
             IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Close, "Close", tint = TextDim) }
         }
         Spacer(Modifier.height(4.dp))
-        val lf = vm.flashes.count { Earth.distanceKm(lat, lon, it.lat.toDouble(), it.lon.toDouble()) < 10 && vm.now - it.timeMs < 15 * 60_000 }
+        val lf = vm.flashes.count { Earth.distanceKm(lat, lon, it.lat.toDouble(), it.lon.toDouble()) < 10 && vm.now - it.seenMs < 15 * 60_000 }
         Text(
             "%.4f, %.4f%s".format(lat, lon, if (vm.layers.lightning) " · $lf flashes within ${dev.squall.Units.dist(10.0)} (15 min)" else ""),
             color = TextDim, fontSize = 11.sp, fontFamily = FontFamily.Monospace,

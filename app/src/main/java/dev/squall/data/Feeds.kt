@@ -229,8 +229,10 @@ class LightningFeed {
         // Europe, Africa and the Middle East, from Meteosat's Lightning Imager: at most once a minute.
         val europe = async {
             if (around.isEmpty()) emptyList()
-            else if (now - mtgAt < 60_000 && windowMs <= mtgWindow) mtgLast.filter { it.timeMs >= now - windowMs }
-            else runCatching { mtg.poll(windowMs, around) }.getOrDefault(mtgLast).also { mtgLast = it; mtgAt = now; mtgWindow = windowMs }
+            // Fetched again once a minute, or straight away when the map moves onto other tiles.
+            else if (now - mtgAt < 60_000 && windowMs <= mtgWindow && Mtg.tilesAround(around) == mtgTiles) mtgLast.filter { it.seenMs >= now - windowMs }
+            else runCatching { mtg.poll(windowMs, around) }.getOrDefault(mtgLast)
+                .also { mtgLast = it; mtgAt = now; mtgWindow = windowMs; mtgTiles = Mtg.tilesAround(around) }
         }
         // A longer window than last time (loop history): list again from the new edge so the
         // older files get fetched; already-fetched files are skipped via [done].
@@ -242,7 +244,7 @@ class LightningFeed {
         synchronized(flashes) {
             flashes.addAll(fresh)
             val cut = now - windowMs
-            flashes.removeAll { it.timeMs < cut }
+            flashes.removeAll { it.seenMs < cut }
             Result(ArrayList(flashes) + eu, fresh)
         }
     }
@@ -251,6 +253,7 @@ class LightningFeed {
     @Volatile private var mtgLast: List<Flash> = emptyList()
     @Volatile private var mtgAt = 0L
     @Volatile private var mtgWindow = 0L
+    @Volatile private var mtgTiles: Set<Pair<Int, Int>> = emptySet()
 
     private suspend fun fetchNew(bucket: String, now: Long, windowMs: Long, west: Boolean): List<Flash> = coroutineScope {
         val since = now - windowMs - 20_000
