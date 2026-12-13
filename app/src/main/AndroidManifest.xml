@@ -59,7 +59,7 @@
         <service
             android:name=".WarningService"
             android:exported="false"
-            android:foregroundServiceType="location" />
+            android:foregroundServiceType="location|shortService" />
 
         <service
             android:name=".car.SquallCarService"

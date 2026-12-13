@@ -17,6 +17,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.media.AudioAttributes
 import android.net.Uri
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
@@ -56,22 +57,17 @@ class WarningService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Clock.init(this)
+        // After startForegroundService() Android kills the whole app unless startForeground() follows
+        // within a few seconds, so it comes first on every path, stops included.
+        val foreground = goForeground()
         if (intent?.action == ACTION_STOP) {
             prefs.edit().putBoolean(PREF, false).apply()
-            stopSelf()
-            return START_NOT_STICKY
+            return quit()
         }
-        if (!hasLocation()) { stopSelf(); return START_NOT_STICKY }
-        createChannels(this)
-        try {
-            startForeground(ID_WATCH, watchNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-        } catch (e: Exception) {
-            // Android won't start a location service from the background; the app restarts it when opened.
-            Log.w("Squall", "warning watch: ${e.message}")
-            stopSelf()
-            return START_NOT_STICKY
-        }
+        // Without location, or when Android won't run a location service from the background,
+        // stop for now; the app starts it again when opened.
+        if (!foreground || !hasLocation()) return quit()
+        Clock.init(this)
         if (!started) {
             started = true
             wake = (getSystemService(POWER_SERVICE) as PowerManager)
@@ -80,6 +76,31 @@ class WarningService : Service() {
             scope.launch { loop() }
         }
         return START_STICKY
+    }
+
+    /** Tries to show the watch notification as a location service; true if that worked. */
+    private fun goForeground(): Boolean {
+        createChannels(this)
+        val n = watchNotification()
+        try {
+            startForeground(ID_WATCH, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            return true
+        } catch (e: Exception) {
+            // Missing location access, or a start from the background: Android 14+ refuses the location type.
+            Log.w("Squall", "warning watch: ${e.message}")
+        }
+        // Still answer startForegroundService(), with a type that needs no permission, then quit.
+        if (Build.VERSION.SDK_INT >= 34) {
+            runCatching { startForeground(ID_WATCH, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE) }
+                .onFailure { Log.w("Squall", "warning watch fallback: ${it.message}") }
+        }
+        return false
+    }
+
+    private fun quit(): Int {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -247,7 +268,10 @@ class WarningService : Service() {
         }
 
         fun stop(ctx: Context) {
-            ctx.stopService(Intent(ctx, WarningService::class.java))
+            // stopService() right after start() can kill the service before it calls startForeground(),
+            // which crashes the app; queuing a stop behind the start lets the start finish first.
+            runCatching { ctx.startService(Intent(ctx, WarningService::class.java).setAction(ACTION_STOP)) }
+                .onFailure { ctx.stopService(Intent(ctx, WarningService::class.java)) }
         }
 
         private fun openApp(ctx: Context) = PendingIntent.getActivity(

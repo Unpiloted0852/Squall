@@ -1,0 +1,1 @@
+- Fixed a crash that could happen when turning warning alerts on or off
