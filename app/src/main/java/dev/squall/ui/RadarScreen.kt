@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -998,7 +999,8 @@ private fun SplitLine(vm: AppModel, widthPx: Int) {
 
 /**
  * The divider's handle, mid-height on the line, with each side's product (and tilt) named beside it;
- * tapping a name opens the product picker.
+ * tapping a name opens the product picker. The names show while the divider moves (and when a side's
+ * product or tilt changes), then fade away so they don't sit over the radar.
  */
 @Composable
 private fun SplitHandle(vm: AppModel, widthPx: Int, left: RadarFrame?, right: RadarFrame?, onPick: () -> Unit) {
@@ -1009,6 +1011,13 @@ private fun SplitHandle(vm: AppModel, widthPx: Int, left: RadarFrame?, right: Ra
         val elev = if (p.tilted) f?.let { " %.1f°".format(it.elevation) } ?: "" else ""
         return p.short + elev + if (f == null && loading) " …" else ""
     }
+    val leftTag = tag(vm.product, left, vm.loading)
+    val rightTag = tag(p2, right, vm.loading2)
+    var named by remember { mutableStateOf(true) }
+    LaunchedEffect(vm.splitAt, leftTag, rightTag) { named = true; delay(1500); named = false }
+    val nameAlpha by androidx.compose.animation.core.animateFloatAsState(
+        if (named) 1f else 0f, androidx.compose.animation.core.tween(if (named) 150 else 600), label = "splitNames",
+    )
     Box(Modifier.fillMaxSize()) {
         Row(
             Modifier.align(Alignment.CenterStart).offset { androidx.compose.ui.unit.IntOffset((x - 22.dp.toPx()).toInt(), 0) }
@@ -1024,14 +1033,18 @@ private fun SplitHandle(vm: AppModel, widthPx: Int, left: RadarFrame?, right: Ra
             modifier = mod.clip(RoundedCornerShape(6.dp)).background(Panel).border(1.dp, PanelLine, RoundedCornerShape(6.dp))
                 .clickable(onClick = onPick).padding(horizontal = 6.dp, vertical = 3.dp),
         )
-        Name(
-            tag(vm.product, left, vm.loading),
-            Modifier.align(Alignment.CenterStart).onSizeChanged { leftW = it.width }
-                .offset { androidx.compose.ui.unit.IntOffset((x - 26.dp.toPx() - leftW).toInt(), 0) },
-        )
-        Name(
-            tag(p2, right, vm.loading2),
-            Modifier.align(Alignment.CenterStart).offset { androidx.compose.ui.unit.IntOffset((x + 26.dp.toPx()).toInt(), 0) },
-        )
+        if (nameAlpha > 0f) {
+            Name(
+                leftTag,
+                Modifier.align(Alignment.CenterStart).onSizeChanged { leftW = it.width }
+                    .offset { androidx.compose.ui.unit.IntOffset((x - 26.dp.toPx() - leftW).toInt(), 0) }
+                    .graphicsLayer { alpha = nameAlpha },
+            )
+            Name(
+                rightTag,
+                Modifier.align(Alignment.CenterStart).offset { androidx.compose.ui.unit.IntOffset((x + 26.dp.toPx()).toInt(), 0) }
+                    .graphicsLayer { alpha = nameAlpha },
+            )
+        }
     }
 }

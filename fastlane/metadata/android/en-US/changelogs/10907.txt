@@ -1,0 +1,1 @@
+- Split view: the product names beside the divider fade away once you stop moving it
