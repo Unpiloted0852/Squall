@@ -148,7 +148,8 @@ object WidgetUpdater {
         val snap = WidgetSnapshot.make(ctx, loc.first, loc.second, w, h, density * w / wPx, cfg.spanKm)
         mgr.updateAppWidget(id, views(ctx, id, snap, if (cfg.here) null else cfg.name, loc, w.toFloat() / wPx))
         // Warnings and watches bring faster refreshes; the outlook alone doesn't.
-        return snap.hazards.any { it.rank >= 60 }
+        // DWD's lowest level (frost, light snow and the like) can stand for days; it keeps the usual pace.
+        return snap.hazards.any { it.rank >= 60 && (it.ref as? dev.squall.data.Alert)?.level != 1 }
     }
 
     /** The widget's views for [snap]; [placeName] is null when following your location. */

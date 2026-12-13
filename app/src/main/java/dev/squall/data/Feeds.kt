@@ -291,6 +291,12 @@ class Alert(
     val rings: List<List<Pair<Double, Double>>>, // (lat, lon)
     val tags: List<String>,
     val argb: Int,
+    /** Warning level, 1 (minor) to 4 (extreme), for warnings ranked that way (DWD); 0 for NWS. */
+    val level: Int = 0,
+    /** The issuer's hazard group (DWD: WIND, THUNDERSTORM, …). */
+    val group: String? = null,
+    /** Credit line for warnings from outside the NWS. */
+    val source: String? = null,
 )
 
 object AlertFeed {

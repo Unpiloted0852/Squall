@@ -22,6 +22,7 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import dev.squall.data.AlertFeed
+import dev.squall.data.DwdFeed
 import dev.squall.data.Net
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +114,7 @@ class WarningService : Service() {
 
     private suspend fun check() {
         val loc = last ?: return
+        if (DwdFeed.covers(loc.latitude, loc.longitude)) return checkDwd(loc)
         val url = "https://api.weather.gov/alerts/active?status=actual&message_type=alert,update&point=" +
             "%.4f,%.4f".format(Locale.US, loc.latitude, loc.longitude) +
             "&event=" + AlertFeed.events.joinToString(",") { URLEncoder.encode(it, "UTF-8") }
@@ -148,6 +150,29 @@ class WarningService : Service() {
             val line = listOfNotNull(until, details.joinToString(" · ").takeIf { it.isNotEmpty() }).joinToString(" · ")
             val desc = p.optString("description").replace(Regex("\\s*\n\\s*"), " ").trim()
             notifyWarning(key.hashCode(), event, line.ifEmpty { p.optString("headline") }, listOf(line, desc).filter { it.isNotBlank() }.joinToString("\n\n"))
+        }
+        if (changed || seen.size != prefs.getStringSet(SEEN, emptySet())!!.size) saveSeen(seen)
+    }
+
+    /**
+     * Germany: DWD warnings covering the location, at the levels that call for action now: severe and
+     * extreme (red, purple), and thunderstorms, hail and tornadoes from the orange level up.
+     */
+    private suspend fun checkDwd(loc: Location) {
+        val now = System.currentTimeMillis()
+        val seen = loadSeen(now)
+        var changed = false
+        for (a in alertsAt(DwdFeed.current(), loc.latitude, loc.longitude)) {
+            if (a.level < 3 && !(a.level == 2 && a.group in DWD_SUDDEN)) continue
+            // One alert per kind and level, however often DWD reissues it; a higher level alerts again.
+            val key = "dwd.${a.group}.${a.level}"
+            if (key in seen) continue
+            seen[key] = if (a.expiresMs > now) a.expiresMs else now + 6 * 3600_000L
+            changed = true
+            val until = if (a.expiresMs > 0) "Until " + Clock.time(a.expiresMs) else null
+            val line = listOfNotNull(until, a.tags.take(2).joinToString(" · ").takeIf { it.isNotEmpty() }).joinToString(" · ")
+            val desc = a.description.replace(Regex("\\s*\n\\s*"), " ").trim()
+            notifyWarning(key.hashCode(), a.event, line.ifEmpty { a.headline }, listOf(line, desc).filter { it.isNotBlank() }.joinToString("\n\n"))
         }
         if (changed || seen.size != prefs.getStringSet(SEEN, emptySet())!!.size) saveSeen(seen)
     }
@@ -205,6 +230,7 @@ class WarningService : Service() {
         const val PREF_LOUD = "alertLoud"
         private const val ID_WATCH = 7001
         private const val POLL_MS = 60_000L
+        private val DWD_SUDDEN = setOf("THUNDERSTORM", "HAIL", "TORNADO")
 
         fun start(ctx: Context) {
             runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, WarningService::class.java)) }

@@ -1,0 +1,2 @@
+- Official weather warnings for Germany from the Deutscher Wetterdienst: on the map, in the warning details, the widget and Android Auto
+- Warning alerts in Germany for severe and extreme warnings, and for thunderstorms, hail and tornadoes from the orange level

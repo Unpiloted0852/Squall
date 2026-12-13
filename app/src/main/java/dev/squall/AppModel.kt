@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.squall.data.Alert
 import dev.squall.data.AlertFeed
+import dev.squall.data.DwdFeed
 import dev.squall.data.Flash
 import dev.squall.data.CompositeSource
 import dev.squall.data.Composites
@@ -754,8 +755,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             },
             viewModelScope.launch {
                 while (isActive) {
-                    if (layers.warnings) runCatching { AlertFeed.fetch() }.onSuccess { if (it != null) setAlerts(it) }
+                    if (layers.warnings) runCatching { AlertFeed.fetch() }.onSuccess { if (it != null) { nwsAlerts = it; setAlerts() } }
                     delay(15_000)
+                }
+            },
+            // Germany's warnings, while the map or the phone is near enough to need them.
+            viewModelScope.launch {
+                while (isActive) {
+                    if (layers.warnings && dwdWanted()) runCatching { DwdFeed.current() }.onSuccess { if (it !== dwdAlerts) { dwdAlerts = it; setAlerts() } }
+                    else if (dwdAlerts.isNotEmpty()) { dwdAlerts = emptyList(); setAlerts() }
+                    delay(60_000)
                 }
             },
             viewModelScope.launch {
@@ -853,7 +862,18 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun setAlerts(list: List<Alert>) {
+    private var nwsAlerts: List<Alert> = emptyList()
+    private var dwdAlerts: List<Alert> = emptyList()
+
+    private fun dwdWanted(): Boolean {
+        // The car's map doesn't set [cam], so its radar and the phone's position count too.
+        val c = cam
+        return (c != null && DwdFeed.near(c.lat, c.lon)) || myLoc?.let { (la, lo) -> DwdFeed.near(la, lo) } == true ||
+            site?.let { DwdFeed.near(it.lat, it.lon) } == true
+    }
+
+    private suspend fun setAlerts() {
+        val list = nwsAlerts + dwdAlerts
         alerts = list
         alertShapes = withContext(Dispatchers.Default) { alertShapesOf(list) }
     }

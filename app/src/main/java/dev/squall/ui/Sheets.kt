@@ -266,7 +266,7 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                     listOf(5, 10, 15, 30).forEach { m -> Chip("$m min", l.lightningMinutes == m) { vm.updateLayers(l.copy(lightningMinutes = m)) } }
                 }
             }
-            Toggle("Warnings", "Tornado, severe thunderstorm, flash flood and marine warnings from the NWS", l.warnings) { vm.updateLayers(l.copy(warnings = it)) }
+            Toggle("Warnings", "Tornado, severe thunderstorm, flash flood and marine warnings from the NWS, and all official warnings for Germany from the DWD", l.warnings) { vm.updateLayers(l.copy(warnings = it)) }
             Toggle("Alert me for warnings here", "Sounds the emergency tone when a warning is issued for your current location. Not a replacement for official alerts", vm.alertWatch) { vm.onAlertWatch?.invoke(it) }
             if (vm.alertWatch) Toggle("Ring even on silent", "Plays the alert at alarm volume when your ringer is silenced or on vibrate", vm.alertLoud) { vm.updateAlertLoud(it) }
             Toggle("Watches", "Tornado and severe thunderstorm watches, shaded by county", l.watches) { vm.updateLayers(l.copy(watches = it)) }
@@ -380,13 +380,14 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                     "Canadian radars: Environment and Climate Change Canada 1 km precipitation mosaic (Open Government Licence – Canada), every 6 minutes.\n" +
                     "Lightning: NOAA GOES-19/GOES-18 Geostationary Lightning Mapper, polled every 10 s. GLM sees in-cloud and " +
                     "cloud-to-ground flashes from orbit; positions are good to a few km.\n" +
-                    "Warnings: National Weather Service (api.weather.gov), checked every 15 s.\n" +
+                    "Warnings: National Weather Service (api.weather.gov), checked every 15 s. Germany: Deutscher Wetterdienst " +
+                    "(opendata.dwd.de, CC BY 4.0), every minute; warning areas © GeoBasis-DE / BKG.\n" +
                     "Watches: NOAA/NWS watch, warning and advisory map service, every 2 minutes.\n" +
                     "Storm tracks, hail, mesocyclone and TVS: NEXRAD Level 3 storm products from the NWS (tgftp.nws.noaa.gov), every minute.\n" +
                     "Outlook and storm reports: NOAA Storm Prediction Center.\n" +
                     "Map: OpenFreeMap © OpenMapTiles, data © OpenStreetMap contributors. Natural Earth and US Census boundaries.\n" +
                     "Widget place search: ${dev.squall.widget.PlaceSearch.CREDIT}.\n\n" +
-                    "Not for navigation or life-safety decisions. Follow official NWS warnings.",
+                    "Not for navigation or life-safety decisions. Follow official warnings from your national weather service.",
                 color = TextDim, fontSize = 11.5.sp, lineHeight = 16.sp,
             )
         }
@@ -456,6 +457,7 @@ fun AlertSheet(a: Alert, onHeight: ((Int) -> Unit)? = null, side: androidx.compo
                 Spacer(Modifier.height(10.dp))
                 Text(a.instruction.replace(Regex("(?<!\n)\n(?!\n)"), " "), color = Color(0xFFFFD9A0), fontSize = 13.sp, lineHeight = 18.sp)
             }
+            if (a.source != null) Text("Source: ${a.source}", color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp))
         }
     }
 }
