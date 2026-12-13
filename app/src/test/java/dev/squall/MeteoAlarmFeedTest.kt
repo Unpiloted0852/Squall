@@ -85,6 +85,16 @@ class MeteoAlarmFeedTest {
         assertEquals(10, all.size)
     }
 
+    @Test fun countriesRoundTheMapComeAfterThoseOnIt() {
+        // Zoomed in on Bucharest: Romania first, then its neighbours from the margin.
+        val view = doubleArrayOf(44.2, 44.7, 25.8, 26.4)
+        val ahead = dev.squall.map.Prefetch.expand(view)
+        val c = MeteoAlarmFeed.countriesFor(view, emptyList(), ahead = ahead).map { it.slug }
+        assertEquals("romania", c.first())
+        assertTrue(c.containsAll(listOf("bulgaria", "moldova", "serbia")))
+        assertTrue(c.size <= 16)
+    }
+
     @Test fun countriesNearAPoint() {
         assertEquals("netherlands", MeteoAlarmFeed.countriesNear(listOf(52.37 to 4.9)).first().slug)
         assertTrue(MeteoAlarmFeed.countriesNear(listOf(39.0 to -95.0)).isEmpty())

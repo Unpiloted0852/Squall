@@ -56,6 +56,27 @@ object Mtg {
     const val BLOCK = 4
 
     /**
+     * Tiles to fetch: those inside [box] (the map and a margin round it), nearest its centre first,
+     * at most [max]; plus the tiles around [points] (the phone). Only where the imager sees.
+     */
+    fun tilesFor(box: DoubleArray?, points: List<Pair<Double, Double>>, max: Int = 16): Set<Pair<Int, Int>> {
+        val out = LinkedHashSet<Pair<Int, Int>>()
+        if (box != null) {
+            val all = ArrayList<Pair<Int, Int>>()
+            for (s in -80 until 80 step TILE) for (w in -80 until 80 step TILE) {
+                if (!dev.squall.map.Prefetch.intersects(box, s.toDouble(), (s + TILE).toDouble(), w.toDouble(), (w + TILE).toDouble())) continue
+                val cLat = s + TILE / 2.0; val cLon = w + TILE / 2.0
+                // Only tiles with some of the imager's view not left to GOES.
+                if (listOf(cLat to cLon, s + 1.0 to w + 1.0, s + 19.0 to w + 1.0, s + 1.0 to w + 19.0, s + 19.0 to w + 19.0).none { (la, lo) -> covers(la, lo) }) continue
+                all += s to w
+            }
+            all.sortedBy { (s, w) -> dev.squall.map.Prefetch.fromCentre(box, s + TILE / 2.0, w + TILE / 2.0) }.take(max).forEach { out += it }
+        }
+        out += tilesAround(points)
+        return out
+    }
+
+    /**
      * Flashes from one tile image: [argb] is [PX]×[PX], north row first. A cell with any colour
      * had lightning in the window starting at [startMs]. Each block with lightning gives one flash,
      * at one of its lit cells picked by position, so markers don't line up on a grid. Times are
@@ -117,10 +138,9 @@ object Mtg {
         /** How long after a window ends its map appears, measured at each check of the newest window. */
         @Volatile var lag = 15 * 60_000L
 
-        /** Flashes in the window, from the tiles around [points]. */
-        suspend fun poll(windowMs: Long, points: List<Pair<Double, Double>>): List<Flash> = coroutineScope {
+        /** Flashes in the window, from tiles [want]. */
+        suspend fun poll(windowMs: Long, want: Set<Pair<Int, Int>>): List<Flash> = coroutineScope {
             val now = System.currentTimeMillis()
-            val want = tilesAround(points)
             if (want.isEmpty()) return@coroutineScope emptyList()
             if (now - checkedAt > 60_000 || latest == 0L) {
                 Net.text(CAPS).let(::latestFrom)?.let { latest = it; lag = (now - (it + STEP_MS)).coerceIn(0L, 40 * 60_000L) }

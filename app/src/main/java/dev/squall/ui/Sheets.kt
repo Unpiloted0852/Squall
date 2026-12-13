@@ -275,7 +275,7 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
     BaseSheet(onDismiss) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             SectionTitle("Overlays")
-            Toggle("Lightning", "Satellite lightning. The Americas: NOAA GOES, about 25 s behind; each strike's thunder front expands at the speed of sound in real time, out to about 10 miles. Europe, Africa and the Middle East: EUMETSAT Meteosat, 5-minute maps about 15 minutes behind", l.lightning) { vm.updateLayers(l.copy(lightning = it)) }
+            Toggle("Lightning", "Satellite lightning. The Americas: NOAA GOES, about 25 s behind; each strike's thunder front expands at the speed of sound in real time, out to about 10 miles. Northern Europe: live strikes from the Finnish Meteorological Institute. Rest of Europe, Africa and the Middle East: EUMETSAT Meteosat, 5-minute maps about 15 minutes behind", l.lightning) { vm.updateLayers(l.copy(lightning = it)) }
             if (l.lightning) {
                 Row(Modifier.padding(start = 4.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Show last", color = TextDim, fontSize = 12.sp)
@@ -293,6 +293,7 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                 listOf(2 to "All", 1 to "Selected only", 0 to "Hidden").forEach { (m, n) -> Chip(n, l.siteMode == m) { vm.updateLayers(l.copy(siteMode = m)) } }
             }
             Toggle("Range rings", "Every 50 ${dev.squall.Units.dist.label} from the selected radar", l.rings) { vm.updateLayers(l.copy(rings = it)) }
+            Toggle("Radar coverage", "Faint lines over places none of Squall's radars reach, so an empty map there doesn't read as clear weather", l.coverage) { vm.updateLayers(l.copy(coverage = it)) }
 
             // Layers that only exist for the US (NWS, SPC, NEXRAD and FAA data) or only for Europe.
             SectionTitle("United States")
@@ -413,7 +414,8 @@ fun LayerSheet(vm: AppModel, onDismiss: () -> Unit) {
                     "Lightning: NOAA GOES-19/GOES-18 Geostationary Lightning Mapper, polled every 10 s. GLM sees in-cloud and " +
                     "cloud-to-ground flashes from orbit; positions are good to a few km. Europe, Africa and the Middle East: " +
                     "EUMETSAT Meteosat Third Generation Lightning Imager, accumulated flash area (5-minute maps on a 2 km grid) " +
-                    "via EUMETView, checked every minute.\n" +
+                    "via EUMETView, checked every minute. Northern Europe: Finnish Meteorological Institute NORDLIS lightning " +
+                    "location network (opendata.fmi.fi, CC BY 4.0), checked every 30 s.\n" +
                     "Warnings: National Weather Service (api.weather.gov), checked every 15 s. Germany: Deutscher Wetterdienst " +
                     "(opendata.dwd.de, CC BY 4.0), every minute; warning areas © GeoBasis-DE / BKG. Rest of Europe: " +
                     "EUMETNET – MeteoAlarm and its member national weather services (feeds.meteoalarm.org), every 2 minutes, " +

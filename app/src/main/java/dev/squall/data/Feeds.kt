@@ -224,23 +224,38 @@ class LightningFeed {
         private set
 
     /** Returns all flashes newer than [windowMs] plus the ones that just arrived. */
-    suspend fun poll(windowMs: Long, west: Boolean, around: List<Pair<Double, Double>> = emptyList()): Result = coroutineScope {
+    /**
+     * [box] is the map with a margin round it (see [dev.squall.map.Prefetch]) and [around] the
+     * phone's position: lightning outside GOES's view is loaded for both, so it's there on panning.
+     */
+    suspend fun poll(windowMs: Long, west: Boolean, box: DoubleArray? = null, around: List<Pair<Double, Double>> = emptyList()): Result = coroutineScope {
         val now = System.currentTimeMillis()
         // Europe, Africa and the Middle East, from Meteosat's Lightning Imager: at most once a minute.
+        val tiles = Mtg.tilesFor(box, around)
         val europe = async {
-            if (around.isEmpty()) emptyList()
-            // Fetched again once a minute, or straight away when the map moves onto other tiles.
-            else if (now - mtgAt < 60_000 && windowMs <= mtgWindow && Mtg.tilesAround(around) == mtgTiles) mtgLast.filter { it.seenMs >= now - windowMs }
-            else runCatching { mtg.poll(windowMs, around) }.getOrDefault(mtgLast)
-                .also { mtgLast = it; mtgAt = now; mtgWindow = windowMs; mtgTiles = Mtg.tilesAround(around) }
+            if (tiles.isEmpty()) emptyList()
+            // Fetched again once a minute, or straight away when the area takes in other tiles.
+            else if (now - mtgAt < 60_000 && windowMs <= mtgWindow && tiles == mtgTiles) mtgLast.filter { it.seenMs >= now - windowMs }
+            else runCatching { mtg.poll(windowMs, tiles) }.getOrDefault(mtgLast)
+                .also { mtgLast = it; mtgAt = now; mtgWindow = windowMs; mtgTiles = tiles }
         }
         // A longer window than last time (loop history): list again from the new edge so the
         // older files get fetched; already-fetched files are skipped via [done].
         synchronized(done) { if (windowMs > lastWindowMs) lastKey.clear(); lastWindowMs = windowMs }
         val sats = if (west) listOf("noaa-goes19", "noaa-goes18") else listOf("noaa-goes19")
         val jobs = sats.map { bucket -> async { fetchNew(bucket, now, windowMs, west) } }
+        // Northern Europe: FMI's live strikes, every 30 s while the area or the phone comes within 500 km.
+        val fmiWanted = around.any { (la, lo) -> Fmi.near(la, lo) } ||
+            box?.let { dev.squall.map.Prefetch.intersects(it, 49.5, 76.0, -4.5, 44.0) } == true
+        val north = async {
+            if (!fmiWanted) emptyList()
+            else if (now - fmiAt < 30_000 && windowMs <= fmiWindow) fmiLast.filter { it.seenMs >= now - windowMs }
+            else runCatching { fmi.poll(windowMs) }.getOrDefault(fmiLast).also { fmiLast = it; fmiAt = now; fmiWindow = windowMs }
+        }
         val fresh = jobs.awaitAll().flatten()
-        val eu = europe.await()
+        // Where FMI detects, its strikes replace Meteosat's late maps.
+        val eu = if (!fmiWanted) europe.await()
+            else europe.await().filter { !Fmi.covers(it.lat.toDouble(), it.lon.toDouble()) } + north.await()
         synchronized(flashes) {
             flashes.addAll(fresh)
             val cut = now - windowMs
@@ -254,6 +269,10 @@ class LightningFeed {
     @Volatile private var mtgAt = 0L
     @Volatile private var mtgWindow = 0L
     @Volatile private var mtgTiles: Set<Pair<Int, Int>> = emptySet()
+    private val fmi = Fmi.Feed()
+    @Volatile private var fmiLast: List<Flash> = emptyList()
+    @Volatile private var fmiAt = 0L
+    @Volatile private var fmiWindow = 0L
 
     private suspend fun fetchNew(bucket: String, now: Long, windowMs: Long, west: Boolean): List<Flash> = coroutineScope {
         val since = now - windowMs - 20_000
@@ -303,6 +322,7 @@ class LightningFeed {
         synchronized(flashes) { flashes.clear() }
         synchronized(done) { done.clear(); lastKey.clear() }
         mtg.reset(); mtgLast = emptyList(); mtgAt = 0L
+        fmi.reset(); fmiLast = emptyList(); fmiAt = 0L
     }
 
     private val done = HashSet<String>()

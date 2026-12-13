@@ -592,7 +592,8 @@ private fun LightningChip(vm: AppModel) {
     val n = vm.nearest
     val stale = vm.lightningAt > 0 && vm.now - vm.lightningAt > 90_000
     // Meteosat's lightning comes in 5-minute maps about a quarter of an hour behind; say so there.
-    val mtg = vm.cam?.let { dev.squall.data.Mtg.covers(it.lat, it.lon) } ?: false
+    // Northern Europe has FMI's live strikes instead.
+    val mtg = vm.cam?.let { dev.squall.data.Mtg.covers(it.lat, it.lon) && !dev.squall.data.Fmi.covers(it.lat, it.lon) } ?: false
     val mtgNote = if (mtg) " · Meteosat, ~15 min behind" else ""
     val text = when {
         vm.lightningError || stale -> "Lightning feed delayed — retrying"

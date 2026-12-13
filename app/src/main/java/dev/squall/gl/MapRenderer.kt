@@ -44,6 +44,8 @@ data class Layers(
     val lightning: Boolean = true,
     val warnings: Boolean = true,
     val rings: Boolean = false,
+    /** A faint hatch over the map where none of the app's radars reach. */
+    val coverage: Boolean = true,
     val radarOpacity: Float = 1f,
     val lightningMinutes: Int = 15,
     /** Storm cell tracks from the selected radar: past positions and 15-minute forecasts. */
@@ -125,6 +127,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
     private var sweepVbo = 0
 
     private var tileProg = 0; private var unitQuad = 0; private var stencil = false
+    private var hatchProg = 0; private lateinit var coverDiscs: Vbo; private var coverRect = 0
     private class GpuTile(val vbo: Int, val fills: Map<FillKind, IntArray>, val lines: Map<LineKind, IntArray>)
     private val gpuTiles = object : LinkedHashMap<TileId, GpuTile>(64, 0.75f, true) {}
     private var gpuTileSrc = HashMap<TileId, TileData>()
@@ -163,6 +166,10 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         thunderProg = program(THUNDER_VS, THUNDER_FS)
         tileProg = program(TILE_VS, TILE_FS)
         spriteProg = program(SPRITE_VS, SPRITE_FS)
+        hatchProg = program(MAP_VS, HATCH_FS)
+        coverDiscs = vbo(dev.squall.map.Coverage.triangles(base.sites), 2)
+        // A rectangle well past every edge of one world copy, for painting what the discs miss.
+        coverRect = vbo(floatArrayOf(-1f, -1f, 2f, -1f, -1f, 2f, 2f, -1f, 2f, 2f, -1f, 2f), 2).id
         spriteTex.clear()
         sweepVbo = IntArray(1).also { glGenBuffers(1, it, 0) }[0]
         measureVbo = IntArray(1).also { glGenBuffers(1, it, 0) }[0]
@@ -252,6 +259,7 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
             glDisable(GL_SCISSOR_TEST)
         }
         trimFrames()
+        if (ly.coverage) drawCoverage(c)
 
         // Boundaries, over the radar like a chart overlay.
         glUseProgram(mapProg)
@@ -698,6 +706,35 @@ class MapRenderer(private val base: BaseMap, private val tiles: TileManager?) : 
         drawArr(Vbo(ringVbo, ringCount), GL_LINES, 0x66A0B4C8)
     }
 
+    /**
+     * Hatches what no radar reaches: the discs mark the stencil, then a rectangle over the whole
+     * world copy is drawn only where they didn't, through a shader that keeps thin diagonal lines.
+     */
+    private fun drawCoverage(c: Cam) {
+        if (!stencil || coverDiscs.count == 0) return
+        glUseProgram(mapProg); setCam(mapProg, c)
+        glEnable(GL_STENCIL_TEST)
+        glColorMask(false, false, false, false)
+        glStencilFunc(GL_ALWAYS, 1, 0xFF)
+        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE)
+        glBindBuffer(GL_ARRAY_BUFFER, coverDiscs.id)
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, 0)
+        glDrawArrays(GL_TRIANGLES, 0, coverDiscs.count)
+        glColorMask(true, true, true, true)
+        glStencilFunc(GL_EQUAL, 0, 0xFF)
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP)
+        glUseProgram(hatchProg); setCam(hatchProg, c)
+        glUniform1f(glGetUniformLocation(hatchProg, "u_step"), 9f * c.density)
+        glUniform1f(glGetUniformLocation(hatchProg, "u_width"), 0.9f * c.density)
+        color(hatchProg, 0x24B0B8C4)
+        glBindBuffer(GL_ARRAY_BUFFER, coverRect)
+        glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, 0)
+        glDrawArrays(GL_TRIANGLES, 0, 6)
+        glClear(GL_STENCIL_BUFFER_BIT)
+        glDisable(GL_STENCIL_TEST)
+    }
+
     /** Great-circle circle at the radar's data range. */
     private fun drawRange(c: Cam) {
         val rc = rangeCircle ?: return
@@ -1032,6 +1069,15 @@ void main(){ vec2 p=rot((a_pos-u_center)*u_scale); gl_Position=vec4(p.x/u_half.x
 precision mediump float;
 uniform vec4 u_color; out vec4 o;
 void main(){ o=u_color; }"""
+
+        // Thin diagonal lines in screen space, the cartographer's mark for "no data here".
+        const val HATCH_FS = """#version 300 es
+precision highp float;
+uniform vec4 u_color; uniform float u_step, u_width; out vec4 o;
+void main(){
+  if(mod(gl_FragCoord.x+gl_FragCoord.y,u_step)>u_width) discard;
+  o=u_color;
+}"""
 
         const val RADAR_VS = """#version 300 es
 layout(location=0) in vec2 a_pos;

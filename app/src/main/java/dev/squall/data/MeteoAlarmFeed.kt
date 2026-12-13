@@ -32,6 +32,8 @@ object MeteoAlarmFeed {
     const val MAX_AGE_MS = 10 * 60_000L
     /** How often each country's list is fetched while wanted: well inside the 5-minute average. */
     private const val REFRESH_MS = 2 * 60_000L
+    /** Countries just off the map: refreshed within the 10 minutes, so they can be shown on arrival. */
+    private const val AHEAD_REFRESH_MS = 8 * 60_000L
 
     class Country(val slug: String, val name: String, val la0: Double, val la1: Double, val lo0: Double, val lo1: Double) {
         fun distance(lat: Double, lon: Double): Double {
@@ -94,15 +96,18 @@ object MeteoAlarmFeed {
      * nearest the centre first, plus those near [points] (the phone, the radar). Capped at [max]
      * so a map of all Europe doesn't fetch every feed.
      */
-    fun countriesFor(view: DoubleArray?, points: List<Pair<Double, Double>>, max: Int = 10): List<Country> {
+    fun countriesFor(view: DoubleArray?, points: List<Pair<Double, Double>>, max: Int = 10, ahead: DoubleArray? = null, aheadMax: Int = 16): List<Country> {
         val out = LinkedHashSet<Country>()
-        if (view != null) {
-            val (s, n, w, e) = view.toList()
+        fun inBox(b: DoubleArray, cap: Int) {
+            val (s, n, w, e) = b.toList()
             val cLat = (s + n) / 2; val cLon = (w + e) / 2
             countries.filter { c -> c.la1 >= s && c.la0 <= n && c.lo1 >= w && c.lo0 <= e }
-                .sortedBy { it.distance(cLat, cLon) }.take(max).forEach { out += it }
+                .sortedBy { it.distance(cLat, cLon) }.forEach { if (out.size < cap) out += it }
         }
+        if (view != null) inBox(view, max)
         out += countriesNear(points)
+        // Then the countries round the map ([ahead]), so panning finds their warnings loaded.
+        if (ahead != null) inBox(ahead, maxOf(aheadMax, out.size))
         return out.toList()
     }
 
@@ -110,19 +115,22 @@ object MeteoAlarmFeed {
     private val cache = ConcurrentHashMap<String, Cached>()
 
     /** Warnings in force for the countries on the map or near these points; a country whose list is over 10 minutes old is left out. */
-    suspend fun current(ctx: Context, points: List<Pair<Double, Double>>, now: Long = System.currentTimeMillis(), view: DoubleArray? = null): List<Alert> {
-        val want = countriesFor(view, points)
+    suspend fun current(ctx: Context, points: List<Pair<Double, Double>>, now: Long = System.currentTimeMillis(), view: DoubleArray? = null, ahead: DoubleArray? = null): List<Alert> {
+        val shown = countriesFor(view, points).toSet()
+        val want = countriesFor(view, points, ahead = ahead)
         if (want.isEmpty()) return emptyList()
-        coroutineScope { want.map { c -> async { runCatching { refresh(ctx, c) } } }.awaitAll() }
+        // Countries only in the margin round the map are kept just fresh enough to show the moment
+        // they're panned to: the feeds are large and uncompressed.
+        coroutineScope { want.map { c -> async { runCatching { refresh(ctx, c, if (c in shown) REFRESH_MS else AHEAD_REFRESH_MS) } } }.awaitAll() }
         val t = System.currentTimeMillis()
         return want.flatMap { c -> cache[c.slug]?.takeIf { t - it.at < MAX_AGE_MS }?.alerts.orEmpty() }
             .filter { it.expiresMs == 0L || it.expiresMs > now }
             .sortedWith(compareBy<Alert> { it.level }.thenBy { it.expiresMs })
     }
 
-    private suspend fun refresh(ctx: Context, c: Country) {
+    private suspend fun refresh(ctx: Context, c: Country, every: Long) {
         val have = cache[c.slug]
-        if (have != null && System.currentTimeMillis() - have.at < REFRESH_MS) return
+        if (have != null && System.currentTimeMillis() - have.at < every) return
         // The feeds fail now and then with a server error; a retry or two usually gets through.
         var wait = 2_000L
         repeat(3) { attempt ->
