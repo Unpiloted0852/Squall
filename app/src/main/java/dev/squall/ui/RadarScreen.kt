@@ -335,6 +335,7 @@ fun RadarScreen(vm: AppModel, onLocate: () -> Unit) {
                 radarSpeed = probe?.let { p -> probeFrame?.let { velocityAt(it, cam, p) } },
                 roadAlpha = ly.roadOpacity,
                 severe = severe,
+                down = vm.downSites,
             ) { m ->
                 mapView?.let { it.renderer.marks = m; it.requestRender() }
             }

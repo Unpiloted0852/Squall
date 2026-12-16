@@ -1,0 +1,3 @@
+- Radars that are down are shown in red, and the location button picks the nearest working radar instead, switching back once it returns
+- European warnings stay on the map while you pan, and countries you pan to load faster
+- Coming back to the app after a while shows the latest radar right away, instead of playing through the hours in between
