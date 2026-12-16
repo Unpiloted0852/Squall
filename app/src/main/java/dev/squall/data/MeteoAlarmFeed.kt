@@ -2,10 +2,12 @@ package dev.squall.data
 
 import android.content.Context
 import dev.squall.Clock
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.text.SimpleDateFormat
@@ -114,18 +116,43 @@ object MeteoAlarmFeed {
     private class Cached(val alerts: List<Alert>, val at: Long)
     private val cache = ConcurrentHashMap<String, Cached>()
 
-    /** Warnings in force for the countries on the map or near these points; a country whose list is over 10 minutes old is left out. */
-    suspend fun current(ctx: Context, points: List<Pair<Double, Double>>, now: Long = System.currentTimeMillis(), view: DoubleArray? = null, ahead: DoubleArray? = null): List<Alert> {
+    /**
+     * Warnings in force for the countries on the map or near these points, plus any other country
+     * fetched in the last 10 minutes (so panning away and back doesn't blink them out). A country
+     * whose list is over 10 minutes old is left out, as MeteoAlarm's terms require.
+     *
+     * With [wait] false (the map) it returns what's already loaded at once and fetches in the
+     * background; call again shortly to pick up what arrived. The alert service and widget wait.
+     */
+    suspend fun current(
+        ctx: Context, points: List<Pair<Double, Double>>, now: Long = System.currentTimeMillis(),
+        view: DoubleArray? = null, ahead: DoubleArray? = null, wait: Boolean = true,
+    ): List<Alert> {
         val shown = countriesFor(view, points).toSet()
         val want = countriesFor(view, points, ahead = ahead)
-        if (want.isEmpty()) return emptyList()
         // Countries only in the margin round the map are kept just fresh enough to show the moment
         // they're panned to: the feeds are large and uncompressed.
-        coroutineScope { want.map { c -> async { runCatching { refresh(ctx, c, if (c in shown) REFRESH_MS else AHEAD_REFRESH_MS) } } }.awaitAll() }
+        val app = ctx.applicationContext
+        val jobs = want.map { c -> start(app, c, if (c in shown) REFRESH_MS else AHEAD_REFRESH_MS) }
+        if (wait) jobs.filterNotNull().forEach { runCatching { it.join() } }
         val t = System.currentTimeMillis()
-        return want.flatMap { c -> cache[c.slug]?.takeIf { t - it.at < MAX_AGE_MS }?.alerts.orEmpty() }
+        return cache.values.filter { t - it.at < MAX_AGE_MS }.flatMap { it.alerts }
             .filter { it.expiresMs == 0L || it.expiresMs > now }
             .sortedWith(compareBy<Alert> { it.level }.thenBy { it.expiresMs })
+    }
+
+    /** Fetches run here, one at a time per country, so the map never waits on the slowest feed. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlight = ConcurrentHashMap<String, Job>()
+
+    private fun start(ctx: Context, c: Country, every: Long): Job? {
+        val have = cache[c.slug]
+        if (have != null && System.currentTimeMillis() - have.at < every) return null
+        inFlight[c.slug]?.takeIf { it.isActive }?.let { return it }
+        return scope.launch { runCatching { refresh(ctx, c, every) } }.also { job ->
+            inFlight[c.slug] = job
+            job.invokeOnCompletion { inFlight.remove(c.slug, job) }
+        }
     }
 
     private suspend fun refresh(ctx: Context, c: Country, every: Long) {

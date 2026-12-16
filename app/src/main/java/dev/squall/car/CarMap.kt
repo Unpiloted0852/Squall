@@ -369,7 +369,7 @@ class CarMap(private val vm: AppModel, private val base: BaseMap) : SurfaceCallb
             storms = vm.storms?.takeIf { vm.viewTimeMs == null }, tracks = ly.stormTracks, markers = ly.stormMarkers,
             reports = if (ly.reports) vm.reports else emptyList(), untilMs = vm.viewTimeMs, nowMs = vm.now, hits = dev.squall.ui.StormHits(),
         )
-        renderer.marks = buildMarks(base, c, p, hits, vm.site, vm.myLoc, ly.cities, ly.siteMode, sweep, labels, ly.tdwr, ly.roadOpacity, hitPad = 18f, severe = severe)
+        renderer.marks = buildMarks(base, c, p, hits, vm.site, vm.myLoc, ly.cities, ly.siteMode, sweep, labels, ly.tdwr, ly.roadOpacity, hitPad = 18f, severe = severe, down = vm.downSites)
         requestRender()
     }
 }

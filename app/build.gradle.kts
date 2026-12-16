@@ -121,6 +121,8 @@ dependencies {
     "githubImplementation"("org.bouncycastle:bcpkix-jdk15to18:1.81")
 
     testImplementation("junit:junit:4.13.2")
+
+    testImplementation("org.json:json:20240303")
 }
 
 tasks.withType<Test>().configureEach {

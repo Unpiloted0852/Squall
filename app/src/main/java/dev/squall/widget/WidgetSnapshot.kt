@@ -10,6 +10,7 @@ import dev.squall.areaShapesOf
 import dev.squall.data.AlertFeed
 import dev.squall.data.DwdFeed
 import dev.squall.data.MeteoAlarmFeed
+import dev.squall.data.RadarStatus
 import dev.squall.map.Earth
 import dev.squall.data.OdimFeed
 import dev.squall.data.Products
@@ -71,8 +72,9 @@ object WidgetSnapshot {
         val layers = AppModel.readLayers(app.getSharedPreferences("squall", Context.MODE_PRIVATE))
             .copy(lightning = false, siteMode = 0, reports = false)
 
-        // The nearest full NEXRAD, or the nearest radar abroad.
-        val site = base.sites.filter { !it.tdwr }.minByOrNull { Earth.distanceKm(lat, lon, it.lat, it.lon) }
+        // The nearest full NEXRAD that's working, or the nearest radar abroad.
+        val down = runCatching { RadarStatus.refresh() }.getOrElse { RadarStatus.down() }
+        val site = base.sites.filter { !it.tdwr && it.icao !in down }.minByOrNull { Earth.distanceKm(lat, lon, it.lat, it.lon) }
             ?.takeIf { Earth.distanceKm(lat, lon, it.lat, it.lon) < 400 }
         val nexrad = site != null && !site.international
 

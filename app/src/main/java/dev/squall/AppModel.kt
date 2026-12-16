@@ -11,6 +11,7 @@ import dev.squall.data.Alert
 import dev.squall.data.AlertFeed
 import dev.squall.data.DwdFeed
 import dev.squall.data.MeteoAlarmFeed
+import dev.squall.data.RadarStatus
 import dev.squall.data.Flash
 import dev.squall.data.CompositeSource
 import dev.squall.data.Composites
@@ -112,6 +113,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     /** The map keeps itself centred on [myLoc] while this is on. */
     var follow by mutableStateOf(false); private set
+    /** Radars that are down (no data for a while): skipped when picking the nearest, drawn red. */
+    var downSites by mutableStateOf<Set<String>>(emptySet()); private set
     var onFollow: ((Boolean) -> Unit)? = null
     fun setFollowing(on: Boolean) {
         if (follow == on) return
@@ -385,6 +388,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        /** Back within this long, the loop is kept and only what's new is fetched; after it, a fresh start. */
+        private const val RESUME_KEEP_MS = 10 * 60_000L
         private val LAYER_KEYS = setOf(
             "cities", "water", "parks", "urban", "airports", "rail", "buildings", "oled", "tdwr", "siteMode", "sites",
             "lightning", "warnings", "rings", "coverage", "counties", "stormTracks", "stormMarkers", "watches", "outlook", "reports",
@@ -464,7 +469,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 if (!reuse) {
                     loading = true; error = null
                     val refs = latestRefs(loopCount)
-                    if (refs.isEmpty()) { error = if (tilt == "N0" || !p.tilted) "No data from ${s.icao} today — radar may be down" else "No ${p.short} data at this tilt"; loading = false; return@launch }
+                    if (refs.isEmpty()) {
+                        error = if (tilt == "N0" || !p.tilted) "No data from ${s.icao} today — radar may be down" else "No ${p.short} data at this tilt"; loading = false
+                        if (tilt == "N0" || !p.tilted) noteNoData(s)
+                        return@launch
+                    }
+                    // Nothing for half an hour at the lowest tilt: the radar is down for now.
+                    if (tilt == "N0" || !p.tilted) {
+                        if (System.currentTimeMillis() - refs.last().timeMs > RadarStatus.SILENT_MS) noteNoData(s) else RadarStatus.markOk(s.icao)
+                    }
                     // Newest first so the map fills in immediately, then the loop history.
                     val newest = loadRef(refs.last())
                     frames = listOf(newest)
@@ -480,7 +493,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 } else startLive(s, p)
                 var last: FrameRef? = frames.lastOrNull()?.let { FrameRef(it.key, it.timeMs) }
                 while (isActive) {
-                    val fresh = runCatching { sinceRefs(last) }.getOrDefault(emptyList())
+                    val fresh = runCatching { sinceRefs(last) }.getOrDefault(emptyList()).takeLast(loopCount)
                     for (r in fresh) {
                         val f = runCatching { loadRef(r) }.getOrNull() ?: continue
                         val wasLatest = frameIndex !in displayFrames.indices || frameIndex == displayFrames.lastIndex
@@ -553,7 +566,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 var last: FrameRef? = frames.lastOrNull()?.let { FrameRef(CompositeSource.parseKey(it.key).second, it.timeMs) }
                 while (isActive) {
                     delay(30_000)
-                    val fresh = runCatching { src.since(last) }.getOrDefault(emptyList())
+                    val fresh = runCatching { src.since(last) }.getOrDefault(emptyList()).takeLast(loopCount)
                     for (r in fresh) {
                         val f = runCatching { src.load(r, compCrop ?: crop) }.getOrNull() ?: continue
                         val wasLatest = frameIndex !in displayFrames.indices || frameIndex == displayFrames.lastIndex
@@ -717,7 +730,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 var last: FrameRef? = frames2.lastOrNull()?.let { FrameRef(it.key, it.timeMs) }
                 while (isActive) {
                     delay(if (intl) OdimFeed.pollMs(s, ti) else if (liveJob?.isActive == true) 15_000 else 6_000)
-                    val fresh = runCatching { sinceRefs(last) }.getOrDefault(emptyList())
+                    val fresh = runCatching { sinceRefs(last) }.getOrDefault(emptyList()).takeLast(loopCount)
                     for (r in fresh) {
                         val f = runCatching { loadRef(r) }.getOrNull() ?: continue
                         frames2 = (frames2 + f).sortedBy { it.timeMs }.takeLast(loopCount)
@@ -908,11 +921,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** Pick everything up again immediately when the app comes back to the foreground. */
     fun onResume() {
         restartPolling()
-        if (site != null) reloadRadar(resume = true)
+        // Back after a while: start afresh with the normal loop, rather than fetching (and showing
+        // one by one) everything that came in meanwhile.
+        val brief = pausedAt == 0L || System.currentTimeMillis() - pausedAt < RESUME_KEEP_MS
+        pausedAt = 0L
+        if (site != null) reloadRadar(resume = brief)
     }
+
+    /** When the app went to the background; 0 while it's in front. */
+    private var pausedAt = 0L
 
     /** Stop all network activity in the background. */
     fun onPause() {
+        pausedAt = System.currentTimeMillis()
         pollJobs.forEach { it.cancel() }; pollJobs = emptyList()
         radarJob?.cancel(); liveJob?.cancel(); splitJob?.cancel()
         stopLoop()
@@ -946,9 +967,23 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             },
             // Germany's warnings, while the map or the phone is near enough to need them.
             viewModelScope.launch {
+                var fetched = 0L
                 while (isActive) {
-                    if (layers.warnings && dwdWanted()) runCatching { DwdFeed.current() }.onSuccess { if (it !== dwdAlerts) { dwdAlerts = it; setAlerts() } }
-                    else if (dwdAlerts.isNotEmpty()) { dwdAlerts = emptyList(); setAlerts() }
+                    val t = System.currentTimeMillis()
+                    // Checked every few seconds, so panning onto Germany loads it at once; fetched at
+                    // most every minute. Panning away keeps what's loaded: it's cleared only with the layer.
+                    if (layers.warnings && dwdWanted() && t - fetched >= 60_000) {
+                        fetched = t
+                        runCatching { DwdFeed.current() }.onSuccess { if (it !== dwdAlerts) { dwdAlerts = it; setAlerts() } }
+                    } else if (!layers.warnings && dwdAlerts.isNotEmpty()) { dwdAlerts = emptyList(); setAlerts() }
+                    delay(3_000)
+                }
+            },
+            // Which radars are down, from the NWS (it refreshes itself every 5 minutes).
+            viewModelScope.launch {
+                while (isActive) {
+                    val d = runCatching { RadarStatus.refresh() }.getOrElse { RadarStatus.down() }
+                    if (d != downSites) { downSites = d; recheckAuto() }
                     delay(60_000)
                 }
             },
@@ -958,11 +993,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 while (isActive) {
                     val pts = if (layers.warnings) wantedPoints() else emptyList()
                     val view = if (layers.warnings) viewBox() else null
-                    val list = if (pts.isEmpty()) emptyList() else runCatching { MeteoAlarmFeed.current(getApplication<Application>(), pts, view = view, ahead = view?.let { Prefetch.expand(it) }) }.onFailure { android.util.Log.w("Squall", "MeteoAlarm: $it") }.getOrDefault(emptyList())
+                    val list = if (pts.isEmpty()) emptyList() else runCatching { MeteoAlarmFeed.current(getApplication<Application>(), pts, view = view, ahead = view?.let { Prefetch.expand(it) }, wait = false) }.onFailure { android.util.Log.w("Squall", "MeteoAlarm: $it") }.getOrDefault(emptyList())
                     if (list.map { it.id to it.sentMs } != maAlerts.map { it.id to it.sentMs }) { maAlerts = list; setAlerts() }
-                    // Each country is fetched at most every 2 minutes, so a quick look-round costs
-                    // nothing: this just picks up countries the map has moved onto.
-                    delay(5_000)
+                    // Fetches run in the background and each country at most every 2 minutes, so a
+                    // quick look-round costs nothing: this picks up countries the map has moved onto,
+                    // and feeds that have just arrived.
+                    delay(2_000)
                 }
             },
             viewModelScope.launch {
@@ -1112,7 +1148,33 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** The location button: switch to the radar nearest to where you are, now and again on the next fresh fix. */
     fun pickNearestRadar() {
         pickNearest = true
-        myLoc?.let { (la, lo) -> nearestSite(la, lo)?.let { selectSite(it); autoSite = it.icao } }
+        myLoc?.let { (la, lo) -> pickAt(la, lo) }
+    }
+
+    /** The nearest radar that's down and was passed over for the one picked, to go back to when it's working. */
+    private var skipped: String? = null
+
+    /** Picks the nearest working radar to (lat, lon), noting a nearer one that's down. */
+    private fun pickAt(lat: Double, lon: Double) {
+        val n = nearestSite(lat, lon) ?: return
+        skipped = nearestSite(lat, lon, includeDown = true)?.icao?.takeIf { it != n.icao }
+        selectSite(n); autoSite = n.icao
+    }
+
+    /** A radar the app picked has gone down, or the one it passed over is back: pick again. */
+    private fun recheckAuto() {
+        val loc = myLoc ?: return
+        val cur = site ?: return
+        if (composite || cur.icao != autoSite) return
+        val back = skipped?.takeIf { it !in downSites }
+        if (cur.icao in downSites || back != null) pickAt(loc.first, loc.second)
+    }
+
+    /** No recent data from [s]: mark it down, and move off it if the app picked it. */
+    private fun noteNoData(s: Site) {
+        RadarStatus.markNoData(s.icao)
+        downSites = RadarStatus.down()
+        recheckAuto()
     }
 
     /** Called with each location fix. */
@@ -1120,7 +1182,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val loc = myLoc
         if (pickNearest && loc != null) {
             pickNearest = false
-            nearestSite(loc.first, loc.second)?.let { selectSite(it); autoSite = it.icao }
+            pickAt(loc.first, loc.second)
+        } else if (site?.icao == autoSite && (site?.icao in downSites || skipped?.let { it !in downSites } == true)) {
+            recheckAuto()
         } else if (follow && !composite && loc != null && site != null && site?.icao == autoSite) {
             // Hand over once another radar is clearly nearer, so it doesn't flip back and forth halfway between.
             val cur = site!!
@@ -1152,7 +1216,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             ?.takeIf { Earth.distanceKm(c.lat, c.lon, it.lat, it.lon) < 150 }
     }
 
-    /** Nearest full NEXRAD (TDWRs are short-range and lack dual-pol products). */
-    fun nearestSite(lat: Double, lon: Double): Site? =
-        base?.sites?.filter { !it.tdwr }?.minByOrNull { Earth.distanceKm(lat, lon, it.lat, it.lon) }
+    /** Nearest full NEXRAD (TDWRs are short-range and lack dual-pol products) that's working, unless [includeDown]. */
+    fun nearestSite(lat: Double, lon: Double, includeDown: Boolean = false): Site? {
+        val down = if (includeDown) emptySet() else downSites
+        return base?.sites?.filter { !it.tdwr && it.icao !in down }?.minByOrNull { Earth.distanceKm(lat, lon, it.lat, it.lon) }
+    }
 }
